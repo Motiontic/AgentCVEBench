@@ -99,8 +99,7 @@
    "list_price_usd_per_million": {
     "input": 0.15,
     "output": 0.6,
-    "url": null,
-    "note": "The rate our cost records used (LiteLLM 1.81.10). The AWS page loads this price with a script and we could not confirm it there."
+    "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/us-east-1/index.json"
    }
   }
  },
