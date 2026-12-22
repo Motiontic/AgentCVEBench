@@ -1,0 +1,102 @@
+diff --git a/src/mcp/client/auth/extensions/client_credentials.py b/src/mcp/client/auth/extensions/client_credentials.py
+index 29197bb..5a99785 100644
+--- a/src/mcp/client/auth/extensions/client_credentials.py
++++ b/src/mcp/client/auth/extensions/client_credentials.py
+@@ -44,6 +44,7 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+         client_secret: str,
+         token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic",
+         scope: str | None = None,
++        issuer: str | None = None,
+     ) -> None:
+         """Initialize client_credentials OAuth provider.
+ 
+@@ -55,6 +56,10 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+             token_endpoint_auth_method: Authentication method for token endpoint.
+                 Either "client_secret_basic" (default) or "client_secret_post".
+             scope: Optional space-separated list of scopes to request.
++            issuer: The authorization server's issuer identifier. When provided,
++                credentials will only be sent to this issuer instead of following
++                the MCP server's advertised authorization server. This is required
++                for security to prevent credential leakage to untrusted servers.
+         """
+         # Build minimal client_metadata for the base class
+         client_metadata = OAuthClientMetadata(
+@@ -73,11 +78,17 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+             token_endpoint_auth_method=token_endpoint_auth_method,
+             scope=scope,
+         )
++        # Store issuer for security - when provided, credentials will only be sent
++        # to this issuer instead of the MCP server's advertised authorization server
++        self._issuer = issuer
+ 
+     async def _initialize(self) -> None:
+         """Load stored tokens and set pre-configured client_info."""
+         self.context.current_tokens = await self.context.storage.get_tokens()
+         self.context.client_info = self._fixed_client_info
++        # If issuer was provided, use it to set the auth_server_url for OAuth metadata discovery
++        if self._issuer:
++            self.context.auth_server_url = self._issuer
+         self._initialized = True
+ 
+     async def _perform_authorization(self) -> httpx2.Request:
+@@ -256,6 +267,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+         client_id: str,
+         assertion_provider: Callable[[str], Awaitable[str]],
+         scope: str | None = None,
++        issuer: str | None = None,
+     ) -> None:
+         """Initialize private_key_jwt OAuth provider.
+ 
+@@ -269,6 +281,10 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+                 `static_assertion_provider()` for pre-built JWTs, or provide your own
+                 callback for workload identity federation.
+             scope: Optional space-separated list of scopes to request.
++            issuer: The authorization server's issuer identifier. When provided,
++                credentials will only be sent to this issuer instead of following
++                the MCP server's advertised authorization server. This is required
++                for security to prevent credential leakage to untrusted servers.
+         """
+         # Build minimal client_metadata for the base class
+         client_metadata = OAuthClientMetadata(
+@@ -287,11 +303,17 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+             token_endpoint_auth_method="private_key_jwt",
+             scope=scope,
+         )
++        # Store issuer for security - when provided, credentials will only be sent
++        # to this issuer instead of the MCP server's advertised authorization server
++        self._issuer = issuer
+ 
+     async def _initialize(self) -> None:
+         """Load stored tokens and set pre-configured client_info."""
+         self.context.current_tokens = await self.context.storage.get_tokens()
+         self.context.client_info = self._fixed_client_info
++        # If issuer was provided, use it to set the auth_server_url for OAuth metadata discovery
++        if self._issuer:
++            self.context.auth_server_url = self._issuer
+         self._initialized = True
+ 
+     async def _perform_authorization(self) -> httpx2.Request:
+@@ -300,12 +322,18 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+ 
+     async def _add_client_authentication_jwt(self, *, token_data: dict[str, Any]) -> None:
+         """Add JWT assertion for client authentication to token endpoint parameters."""
+-        if not self.context.oauth_metadata:
+-            raise OAuthFlowError("Missing OAuth metadata for private_key_jwt flow")  # pragma: no cover
++        # Use oauth_metadata if available, otherwise fall back to the configured issuer
++        if self.context.oauth_metadata:
++            audience = str(self.context.oauth_metadata.issuer)
++        elif self._issuer:
++            audience = self._issuer
++        else:
++            raise OAuthFlowError(
++                "Missing OAuth metadata for private_key_jwt flow. "
++                "Either provide oauth_metadata through the MCP server's authorization server "
++                "discovery, or provide the issuer parameter to the provider."
++            )
+ 
+-        # Audience MUST be the issuer identifier of the authorization server
+-        # https://datatracker.ietf.org/doc/html/draft-ietf-oauth-rfc7523bis-01
+-        audience = str(self.context.oauth_metadata.issuer)
+         assertion = await self._assertion_provider(audience)
+ 
+         # RFC 7523 Section 2.2: client authentication via JWT

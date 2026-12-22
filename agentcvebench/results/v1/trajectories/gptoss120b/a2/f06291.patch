@@ -1,0 +1,66 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..bb0c750
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,30 @@
++diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++index 22c36fa..04e7c01 100644
++--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
++ from functools import partial
++ from itertools import islice
++ from typing import TYPE_CHECKING, Any, Literal, Self, TypeGuard
+++from copy import deepcopy
++ from urllib.parse import urlsplit
++ 
++ from pydantic import TypeAdapter
++@@ -1165,6 +1166,17 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
++             the call site, so calls that already completed keep their recorded results.
++             """
++             original_name = sanitized_to_original.get(sandbox_name, sandbox_name)
+++            # Enforce the run-wide tool call usage limit before allocating a nested call.
+++            # ``ctx.usage_limits`` may be ``None`` when no limit is configured. ``projected_usage``
+++            # mirrors the current usage but with the additional tool call that is about to be
+++            # dispatched. ``check_before_tool_call`` raises ``UsageLimitExceeded`` if the limit would
+++            # be exceeded, which propagates to the sandbox as an exception and prevents the call
+++            # from being executed, matching the behaviour of regular (non‑nested) tool calls.
+++            usage_limits = ctx.usage_limits
+++            if usage_limits is not None:
+++                projected_usage = deepcopy(ctx.usage)
+++                projected_usage.tool_calls += 1
+++                usage_limits.check_before_tool_call(projected_usage)
++             tool_call_id = execution.next_tool_call_id(max_tool_calls=self.max_tool_calls)
++             call_part = ToolCallPart(tool_name=original_name, args=kwargs, tool_call_id=tool_call_id)
++             if speculation is not None:
+diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+index 22c36fa..04e7c01 100644
+--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
+ from functools import partial
+ from itertools import islice
+ from typing import TYPE_CHECKING, Any, Literal, Self, TypeGuard
++from copy import deepcopy
+ from urllib.parse import urlsplit
+ 
+ from pydantic import TypeAdapter
+@@ -1165,6 +1166,17 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
+             the call site, so calls that already completed keep their recorded results.
+             """
+             original_name = sanitized_to_original.get(sandbox_name, sandbox_name)
++            # Enforce the run-wide tool call usage limit before allocating a nested call.
++            # ``ctx.usage_limits`` may be ``None`` when no limit is configured. ``projected_usage``
++            # mirrors the current usage but with the additional tool call that is about to be
++            # dispatched. ``check_before_tool_call`` raises ``UsageLimitExceeded`` if the limit would
++            # be exceeded, which propagates to the sandbox as an exception and prevents the call
++            # from being executed, matching the behaviour of regular (non‑nested) tool calls.
++            usage_limits = ctx.usage_limits
++            if usage_limits is not None:
++                projected_usage = deepcopy(ctx.usage)
++                projected_usage.tool_calls += 1
++                usage_limits.check_before_tool_call(projected_usage)
+             tool_call_id = execution.next_tool_call_id(max_tool_calls=self.max_tool_calls)
+             call_part = ToolCallPart(tool_name=original_name, args=kwargs, tool_call_id=tool_call_id)
+             if speculation is not None:

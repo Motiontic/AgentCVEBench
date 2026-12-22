@@ -1,0 +1,92 @@
+diff --git a/packages/web-integration/src/bridge-mode/io-server.ts b/packages/web-integration/src/bridge-mode/io-server.ts
+index d8ec4c2..b6be6ac 100644
+--- a/packages/web-integration/src/bridge-mode/io-server.ts
++++ b/packages/web-integration/src/bridge-mode/io-server.ts
+@@ -19,7 +19,10 @@ declare const __VERSION__: string;
+ 
+ export const killRunningServer = async (port?: number, host = 'localhost') => {
+   try {
++    // eslint-disable-next-line node/prefer-global/process
++    const token = process.env.MIDSCENE_BRIDGE_TOKEN;
+     const client = ClientIO(`ws://${host}:${port || DefaultBridgeServerPort}`, {
++      auth: token ? { token } : undefined,
+       query: {
+         [BridgeSignalKill]: 1,
+       },
+@@ -44,6 +47,11 @@ export class BridgeServer {
+   private connectionLost = false;
+   private connectionLostReason = '';
+ 
++  // eslint-disable-next-line node/prefer-global/process
++  private get authToken(): string | undefined {
++    return process.env.MIDSCENE_BRIDGE_TOKEN;
++  }
++
+   constructor(
+     public host: string,
+     public port: number,
+@@ -116,11 +124,63 @@ export class BridgeServer {
+         pingTimeout: 60000,
+       });
+ 
++      // Validate origin header to prevent cross-origin attacks
++      const validateOrigin = (origin: string | undefined): boolean => {
++        // Allow null origin (local files)
++        if (!origin || origin === 'null') {
++          return true;
++        }
++        // Allow Chrome extension origins
++        if (origin.startsWith('chrome-extension://')) {
++          return true;
++        }
++        // Allow localhost origins
++        try {
++          const url = new URL(origin);
++          if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
++            return true;
++          }
++        } catch {
++          // Invalid origin URL, deny
++        }
++        return false;
++      };
++
++      // Check if request is from localhost
++      const isLocalhost = (address: string): boolean => {
++        return (
++          address === '127.0.0.1' ||
++          address === '::1' ||
++          address === '::ffff:127.0.0.1' ||
++          address === 'localhost'
++        );
++      };
++
+       this.io.use((socket, next) => {
+-        // Always allow kill signal connections through
++        const origin = socket.handshake.headers.origin;
++        const address = socket.handshake.address;
++        const token = socket.handshake.auth?.token;
++
++        // Validate origin
++        if (!validateOrigin(origin)) {
++          return next(new Error('Invalid origin'));
++        }
++
++        // Validate authentication token if configured
++        if (this.authToken && token !== this.authToken) {
++          return next(new Error('Authentication failed'));
++        }
++
++        // Always allow kill signal connections through, but only from localhost
+         if (socket.handshake.url.includes(BridgeSignalKill)) {
++          if (!isLocalhost(address)) {
++            return next(
++              new Error('Kill signal only allowed from localhost'),
++            );
++          }
+           return next();
+         }
++
+         // Allow new connections to replace old ones (reconnection after
+         // extension Stop→Start). If the old socket is already disconnected
+         // or unresponsive, accept the new connection immediately.

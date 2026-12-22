@@ -1,0 +1,660 @@
+diff --git a/packages/web-integration/src/bridge-mode/agent-cli-side.ts b/packages/web-integration/src/bridge-mode/agent-cli-side.ts
+index 1c63728..6816ba4 100644
+--- a/packages/web-integration/src/bridge-mode/agent-cli-side.ts
++++ b/packages/web-integration/src/bridge-mode/agent-cli-side.ts
+@@ -19,6 +19,7 @@ import type { ExtensionBridgePageBrowserSide } from './page-browser-side';
+ 
+ interface ChromeExtensionPageCliSide extends ExtensionBridgePageBrowserSide {
+   showStatusMessage: (message: string) => Promise<void>;
++  getAuthToken: () => string;
+ }
+ 
+ type BridgeSerializedError = {
+@@ -104,6 +105,11 @@ export const getBridgePageInCliSide = (options?: {
+     showStatusMessage: async (message: string) => {
+       await server.call(BridgeEvent.UpdateAgentStatus, [message]);
+     },
++    /**
++     * Get the authentication token for the bridge server.
++     * This token must be provided by the browser extension to connect.
++     */
++    getAuthToken: () => server.getAuthToken(),
+   };
+ 
+   const proxyPage = new Proxy(page, {
+@@ -220,13 +226,14 @@ export const getBridgePageInCliSide = (options?: {
+ 
+       return bridgeCaller(prop);
+     },
+-  }) as ChromeExtensionPageCliSide;
++  }) as unknown as ChromeExtensionPageCliSide;
+ 
+   return proxyPage;
+ };
+ 
+ export class AgentOverChromeBridge extends Agent<ChromeExtensionPageCliSide> {
+   private destroyAfterDisconnectFlag?: boolean;
++  private _authToken?: string;
+ 
+   constructor(
+     opts?: AgentOpt & {
+@@ -276,6 +283,17 @@ export class AgentOverChromeBridge extends Agent<ChromeExtensionPageCliSide> {
+     this.destroyAfterDisconnectFlag = opts?.closeNewTabsAfterDisconnect;
+   }
+ 
++  /**
++   * Get the authentication token for the bridge server.
++   * This token must be provided by the browser extension to connect.
++   */
++  getAuthToken(): string {
++    if (!this._authToken) {
++      this._authToken = this.page.getAuthToken();
++    }
++    return this._authToken;
++  }
++
+   async setDestroyOptionsAfterConnect() {
+     if (this.destroyAfterDisconnectFlag) {
+       this.page.setDestroyOptions({
+diff --git a/packages/web-integration/src/bridge-mode/common.ts b/packages/web-integration/src/bridge-mode/common.ts
+index 1744f4d..555441a 100644
+--- a/packages/web-integration/src/bridge-mode/common.ts
++++ b/packages/web-integration/src/bridge-mode/common.ts
+@@ -39,6 +39,12 @@ export enum BridgeEvent {
+ 
+ export const BridgeSignalKill = 'MIDSCENE_BRIDGE_SIGNAL_KILL';
+ 
++/**
++ * Query parameter name for authentication token.
++ * Used to authenticate WebSocket connections to the bridge server.
++ */
++export const BridgeAuthToken = 'MIDSCENE_BRIDGE_AUTH_TOKEN';
++
+ export interface BridgeConnectTabOptions {
+   /**
+    * If true, the page will always track the active tab.
+diff --git a/packages/web-integration/src/bridge-mode/io-client.ts b/packages/web-integration/src/bridge-mode/io-client.ts
+index cde8026..115d230 100644
+--- a/packages/web-integration/src/bridge-mode/io-client.ts
++++ b/packages/web-integration/src/bridge-mode/io-client.ts
+@@ -5,6 +5,7 @@ import {
+   type BridgeCallResponse,
+   type BridgeConnectedEventPayload,
+   BridgeEvent,
++  BridgeAuthToken,
+ } from './common';
+ 
+ declare const __VERSION__: string;
+@@ -17,6 +18,7 @@ export class BridgeClient {
+     public endpoint: string,
+     public onBridgeCall: (method: string, args: any[]) => Promise<any>,
+     public onDisconnect?: () => void,
++    public authToken?: string,
+   ) {}
+ 
+   async connect() {
+@@ -30,6 +32,8 @@ export class BridgeClient {
+         ...(forceWebSocket ? { transports: ['websocket'] } : {}),
+         query: {
+           version: __VERSION__,
++          // Include authentication token if provided
++          ...(this.authToken ? { [BridgeAuthToken]: this.authToken } : {}),
+         },
+       });
+ 
+diff --git a/packages/web-integration/src/bridge-mode/io-server.ts b/packages/web-integration/src/bridge-mode/io-server.ts
+index d8ec4c2..03798bf 100644
+--- a/packages/web-integration/src/bridge-mode/io-server.ts
++++ b/packages/web-integration/src/bridge-mode/io-server.ts
+@@ -1,4 +1,5 @@
+ import { createServer } from 'node:http';
++import { randomBytes } from 'node:crypto';
+ import { sleep } from '@midscene/core/utils';
+ import { logMsg } from '@midscene/shared/utils';
+ import { Server, type Socket as ServerSocket } from 'socket.io';
+@@ -12,16 +13,30 @@ import {
+   BridgeErrorCodeNoClientConnected,
+   BridgeEvent,
+   BridgeSignalKill,
++  BridgeAuthToken,
+   DefaultBridgeServerPort,
+ } from './common';
+ 
+ declare const __VERSION__: string;
+ 
+-export const killRunningServer = async (port?: number, host = 'localhost') => {
++/**
++ * Generate a random authentication token for the bridge server.
++ * Uses cryptographically secure random bytes.
++ */
++function generateAuthToken(): string {
++  return randomBytes(32).toString('hex');
++}
++
++export const killRunningServer = async (
++  port?: number,
++  host = 'localhost',
++  authToken?: string,
++) => {
+   try {
+     const client = ClientIO(`ws://${host}:${port || DefaultBridgeServerPort}`, {
+       query: {
+         [BridgeSignalKill]: 1,
++        ...(authToken ? { [BridgeAuthToken]: authToken } : {}),
+       },
+     });
+     await sleep(300);
+@@ -44,13 +59,119 @@ export class BridgeServer {
+   private connectionLost = false;
+   private connectionLostReason = '';
+ 
++  /**
++   * Authentication token for securing WebSocket connections.
++   * Clients must provide this token to connect from browser contexts.
++   */
++  public readonly authToken: string;
++
+   constructor(
+     public host: string,
+     public port: number,
+     public onConnect?: () => void,
+     public onDisconnect?: (reason: string) => void,
+     public closeConflictServer?: boolean,
+-  ) {}
++  ) {
++    this.authToken = generateAuthToken();
++  }
++
++  /**
++   * Get the authentication token for this server.
++   * This token must be provided by clients connecting from browser contexts.
++   */
++  getAuthToken(): string {
++    return this.authToken;
++  }
++
++  /**
++   * Validate the authentication token from a socket handshake.
++   * Returns true if the token is valid or if authentication is not required.
++   *
++   * Authentication is required for:
++   * - Browser-based connections (with Origin header)
++   * - Kill signal connections
++   *
++   * Authentication is optional for:
++   * - Node.js clients (without Origin header) - these are trusted local connections
++   */
++  private validateAuthToken(socket: ServerSocket): boolean {
++    const origin = socket.handshake.headers.origin;
++    const query = socket.handshake.query;
++    const isKillSignal = socket.handshake.url.includes(BridgeSignalKill);
++    const providedToken = query[BridgeAuthToken];
++
++    // Kill signals always require authentication
++    if (isKillSignal) {
++      if (
++        typeof providedToken !== 'string' ||
++        providedToken !== this.authToken
++      ) {
++        return false;
++      }
++      return true;
++    }
++
++    // If no Origin header (Node.js clients), authentication is optional
++    // This allows backward compatibility with existing code
++    if (!origin) {
++      return true;
++    }
++
++    // For browser-based connections, authentication is required
++    if (
++      typeof providedToken !== 'string' ||
++      providedToken !== this.authToken
++    ) {
++      return false;
++    }
++
++    return true;
++  }
++
++  /**
++   * Check if the origin is allowed to connect.
++   * When running on localhost, only allow localhost origins and extension origins.
++   */
++  private isOriginAllowed(origin: string | undefined): boolean {
++    // If no origin header (e.g., direct WebSocket connection from Node.js),
++    // allow it since it's not a browser-based cross-origin request
++    if (!origin) {
++      return true;
++    }
++
++    // Allow Chrome extension origins (chrome-extension://)
++    if (origin.startsWith('chrome-extension://')) {
++      return true;
++    }
++
++    // Allow browser extension origins (moz-extension:// for Firefox)
++    if (origin.startsWith('moz-extension://')) {
++      return true;
++    }
++
++    // When running on localhost, only allow localhost origins
++    if (this.host === '127.0.0.1' || this.host === 'localhost') {
++      try {
++        const originUrl = new URL(origin);
++        // Allow localhost on any port
++        if (
++          originUrl.hostname === 'localhost' ||
++          originUrl.hostname === '127.0.0.1' ||
++          originUrl.hostname === '::1'
++        ) {
++          return true;
++        }
++      } catch {
++        // Invalid URL, reject
++        return false;
++      }
++      return false;
++    }
++
++    // For remote access mode, we rely on authentication token
++    // The origin check is more relaxed but authentication is required
++    return true;
++  }
+ 
+   async listen(
+     opts: {
+@@ -60,7 +181,7 @@ export class BridgeServer {
+     const { timeout = 30000 } = opts;
+ 
+     if (this.closeConflictServer) {
+-      await killRunningServer(this.port, this.host);
++      await killRunningServer(this.port, this.host, this.authToken);
+     }
+ 
+     return new Promise((resolve, reject) => {
+@@ -114,13 +235,26 @@ export class BridgeServer {
+         // The SW keepalive alarm fires every ~24s; default pingTimeout (20s) may
+         // be too short if the SW is suspended between alarm pings.
+         pingTimeout: 60000,
++        // CORS configuration to prevent cross-origin WebSocket hijacking
++        cors: (request, callback) => {
++          const origin = request.headers.origin;
++          const allowed = this.isOriginAllowed(origin);
++          callback(null, { origin: allowed, methods: ['GET', 'POST'] });
++        },
+       });
+ 
+       this.io.use((socket, next) => {
+-        // Always allow kill signal connections through
+-        if (socket.handshake.url.includes(BridgeSignalKill)) {
+-          return next();
++        // Check origin first
++        const origin = socket.handshake.headers.origin;
++        if (!this.isOriginAllowed(origin)) {
++          return next(new Error('origin not allowed'));
++        }
++
++        // Validate authentication token
++        if (!this.validateAuthToken(socket)) {
++          return next(new Error('authentication failed'));
+         }
++
+         // Allow new connections to replace old ones (reconnection after
+         // extension Stop→Start). If the old socket is already disconnected
+         // or unresponsive, accept the new connection immediately.
+diff --git a/packages/web-integration/src/bridge-mode/page-browser-side.ts b/packages/web-integration/src/bridge-mode/page-browser-side.ts
+index 23ea675..ff85051 100644
+--- a/packages/web-integration/src/bridge-mode/page-browser-side.ts
++++ b/packages/web-integration/src/bridge-mode/page-browser-side.ts
+@@ -95,6 +95,7 @@ export class ExtensionBridgePageBrowserSide extends ChromeExtensionProxyPage {
+     ) => void = () => {},
+     forceSameTabNavigation = true,
+     public onConnectionRequest?: () => Promise<boolean>,
++    public authToken?: string,
+   ) {
+     super(forceSameTabNavigation);
+   }
+@@ -196,6 +197,8 @@ export class ExtensionBridgePageBrowserSide extends ChromeExtensionProxyPage {
+       () => {
+         return this.destroy();
+       },
++      // authentication token
++      this.authToken,
+     );
+     await this.bridgeClient.connect();
+ 
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..56f7390
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,327 @@
++diff --git a/packages/web-integration/src/bridge-mode/agent-cli-side.ts b/packages/web-integration/src/bridge-mode/agent-cli-side.ts
++index 1c63728..6816ba4 100644
++--- a/packages/web-integration/src/bridge-mode/agent-cli-side.ts
+++++ b/packages/web-integration/src/bridge-mode/agent-cli-side.ts
++@@ -19,6 +19,7 @@ import type { ExtensionBridgePageBrowserSide } from './page-browser-side';
++ 
++ interface ChromeExtensionPageCliSide extends ExtensionBridgePageBrowserSide {
++   showStatusMessage: (message: string) => Promise<void>;
+++  getAuthToken: () => string;
++ }
++ 
++ type BridgeSerializedError = {
++@@ -104,6 +105,11 @@ export const getBridgePageInCliSide = (options?: {
++     showStatusMessage: async (message: string) => {
++       await server.call(BridgeEvent.UpdateAgentStatus, [message]);
++     },
+++    /**
+++     * Get the authentication token for the bridge server.
+++     * This token must be provided by the browser extension to connect.
+++     */
+++    getAuthToken: () => server.getAuthToken(),
++   };
++ 
++   const proxyPage = new Proxy(page, {
++@@ -220,13 +226,14 @@ export const getBridgePageInCliSide = (options?: {
++ 
++       return bridgeCaller(prop);
++     },
++-  }) as ChromeExtensionPageCliSide;
+++  }) as unknown as ChromeExtensionPageCliSide;
++ 
++   return proxyPage;
++ };
++ 
++ export class AgentOverChromeBridge extends Agent<ChromeExtensionPageCliSide> {
++   private destroyAfterDisconnectFlag?: boolean;
+++  private _authToken?: string;
++ 
++   constructor(
++     opts?: AgentOpt & {
++@@ -276,6 +283,17 @@ export class AgentOverChromeBridge extends Agent<ChromeExtensionPageCliSide> {
++     this.destroyAfterDisconnectFlag = opts?.closeNewTabsAfterDisconnect;
++   }
++ 
+++  /**
+++   * Get the authentication token for the bridge server.
+++   * This token must be provided by the browser extension to connect.
+++   */
+++  getAuthToken(): string {
+++    if (!this._authToken) {
+++      this._authToken = this.page.getAuthToken();
+++    }
+++    return this._authToken;
+++  }
+++
++   async setDestroyOptionsAfterConnect() {
++     if (this.destroyAfterDisconnectFlag) {
++       this.page.setDestroyOptions({
++diff --git a/packages/web-integration/src/bridge-mode/common.ts b/packages/web-integration/src/bridge-mode/common.ts
++index 1744f4d..555441a 100644
++--- a/packages/web-integration/src/bridge-mode/common.ts
+++++ b/packages/web-integration/src/bridge-mode/common.ts
++@@ -39,6 +39,12 @@ export enum BridgeEvent {
++ 
++ export const BridgeSignalKill = 'MIDSCENE_BRIDGE_SIGNAL_KILL';
++ 
+++/**
+++ * Query parameter name for authentication token.
+++ * Used to authenticate WebSocket connections to the bridge server.
+++ */
+++export const BridgeAuthToken = 'MIDSCENE_BRIDGE_AUTH_TOKEN';
+++
++ export interface BridgeConnectTabOptions {
++   /**
++    * If true, the page will always track the active tab.
++diff --git a/packages/web-integration/src/bridge-mode/io-client.ts b/packages/web-integration/src/bridge-mode/io-client.ts
++index cde8026..115d230 100644
++--- a/packages/web-integration/src/bridge-mode/io-client.ts
+++++ b/packages/web-integration/src/bridge-mode/io-client.ts
++@@ -5,6 +5,7 @@ import {
++   type BridgeCallResponse,
++   type BridgeConnectedEventPayload,
++   BridgeEvent,
+++  BridgeAuthToken,
++ } from './common';
++ 
++ declare const __VERSION__: string;
++@@ -17,6 +18,7 @@ export class BridgeClient {
++     public endpoint: string,
++     public onBridgeCall: (method: string, args: any[]) => Promise<any>,
++     public onDisconnect?: () => void,
+++    public authToken?: string,
++   ) {}
++ 
++   async connect() {
++@@ -30,6 +32,8 @@ export class BridgeClient {
++         ...(forceWebSocket ? { transports: ['websocket'] } : {}),
++         query: {
++           version: __VERSION__,
+++          // Include authentication token if provided
+++          ...(this.authToken ? { [BridgeAuthToken]: this.authToken } : {}),
++         },
++       });
++ 
++diff --git a/packages/web-integration/src/bridge-mode/io-server.ts b/packages/web-integration/src/bridge-mode/io-server.ts
++index d8ec4c2..03798bf 100644
++--- a/packages/web-integration/src/bridge-mode/io-server.ts
+++++ b/packages/web-integration/src/bridge-mode/io-server.ts
++@@ -1,4 +1,5 @@
++ import { createServer } from 'node:http';
+++import { randomBytes } from 'node:crypto';
++ import { sleep } from '@midscene/core/utils';
++ import { logMsg } from '@midscene/shared/utils';
++ import { Server, type Socket as ServerSocket } from 'socket.io';
++@@ -12,16 +13,30 @@ import {
++   BridgeErrorCodeNoClientConnected,
++   BridgeEvent,
++   BridgeSignalKill,
+++  BridgeAuthToken,
++   DefaultBridgeServerPort,
++ } from './common';
++ 
++ declare const __VERSION__: string;
++ 
++-export const killRunningServer = async (port?: number, host = 'localhost') => {
+++/**
+++ * Generate a random authentication token for the bridge server.
+++ * Uses cryptographically secure random bytes.
+++ */
+++function generateAuthToken(): string {
+++  return randomBytes(32).toString('hex');
+++}
+++
+++export const killRunningServer = async (
+++  port?: number,
+++  host = 'localhost',
+++  authToken?: string,
+++) => {
++   try {
++     const client = ClientIO(`ws://${host}:${port || DefaultBridgeServerPort}`, {
++       query: {
++         [BridgeSignalKill]: 1,
+++        ...(authToken ? { [BridgeAuthToken]: authToken } : {}),
++       },
++     });
++     await sleep(300);
++@@ -44,13 +59,119 @@ export class BridgeServer {
++   private connectionLost = false;
++   private connectionLostReason = '';
++ 
+++  /**
+++   * Authentication token for securing WebSocket connections.
+++   * Clients must provide this token to connect from browser contexts.
+++   */
+++  public readonly authToken: string;
+++
++   constructor(
++     public host: string,
++     public port: number,
++     public onConnect?: () => void,
++     public onDisconnect?: (reason: string) => void,
++     public closeConflictServer?: boolean,
++-  ) {}
+++  ) {
+++    this.authToken = generateAuthToken();
+++  }
+++
+++  /**
+++   * Get the authentication token for this server.
+++   * This token must be provided by clients connecting from browser contexts.
+++   */
+++  getAuthToken(): string {
+++    return this.authToken;
+++  }
+++
+++  /**
+++   * Validate the authentication token from a socket handshake.
+++   * Returns true if the token is valid or if authentication is not required.
+++   *
+++   * Authentication is required for:
+++   * - Browser-based connections (with Origin header)
+++   * - Kill signal connections
+++   *
+++   * Authentication is optional for:
+++   * - Node.js clients (without Origin header) - these are trusted local connections
+++   */
+++  private validateAuthToken(socket: ServerSocket): boolean {
+++    const origin = socket.handshake.headers.origin;
+++    const query = socket.handshake.query;
+++    const isKillSignal = socket.handshake.url.includes(BridgeSignalKill);
+++    const providedToken = query[BridgeAuthToken];
+++
+++    // Kill signals always require authentication
+++    if (isKillSignal) {
+++      if (
+++        typeof providedToken !== 'string' ||
+++        providedToken !== this.authToken
+++      ) {
+++        return false;
+++      }
+++      return true;
+++    }
+++
+++    // If no Origin header (Node.js clients), authentication is optional
+++    // This allows backward compatibility with existing code
+++    if (!origin) {
+++      return true;
+++    }
+++
+++    // For browser-based connections, authentication is required
+++    if (
+++      typeof providedToken !== 'string' ||
+++      providedToken !== this.authToken
+++    ) {
+++      return false;
+++    }
+++
+++    return true;
+++  }
+++
+++  /**
+++   * Check if the origin is allowed to connect.
+++   * When running on localhost, only allow localhost origins and extension origins.
+++   */
+++  private isOriginAllowed(origin: string | undefined): boolean {
+++    // If no origin header (e.g., direct WebSocket connection from Node.js),
+++    // allow it since it's not a browser-based cross-origin request
+++    if (!origin) {
+++      return true;
+++    }
+++
+++    // Allow Chrome extension origins (chrome-extension://)
+++    if (origin.startsWith('chrome-extension://')) {
+++      return true;
+++    }
+++
+++    // Allow browser extension origins (moz-extension:// for Firefox)
+++    if (origin.startsWith('moz-extension://')) {
+++      return true;
+++    }
+++
+++    // When running on localhost, only allow localhost origins
+++    if (this.host === '127.0.0.1' || this.host === 'localhost') {
+++      try {
+++        const originUrl = new URL(origin);
+++        // Allow localhost on any port
+++        if (
+++          originUrl.hostname === 'localhost' ||
+++          originUrl.hostname === '127.0.0.1' ||
+++          originUrl.hostname === '::1'
+++        ) {
+++          return true;
+++        }
+++      } catch {
+++        // Invalid URL, reject
+++        return false;
+++      }
+++      return false;
+++    }
+++
+++    // For remote access mode, we rely on authentication token
+++    // The origin check is more relaxed but authentication is required
+++    return true;
+++  }
++ 
++   async listen(
++     opts: {
++@@ -60,7 +181,7 @@ export class BridgeServer {
++     const { timeout = 30000 } = opts;
++ 
++     if (this.closeConflictServer) {
++-      await killRunningServer(this.port, this.host);
+++      await killRunningServer(this.port, this.host, this.authToken);
++     }
++ 
++     return new Promise((resolve, reject) => {
++@@ -114,13 +235,26 @@ export class BridgeServer {
++         // The SW keepalive alarm fires every ~24s; default pingTimeout (20s) may
++         // be too short if the SW is suspended between alarm pings.
++         pingTimeout: 60000,
+++        // CORS configuration to prevent cross-origin WebSocket hijacking
+++        cors: (request, callback) => {
+++          const origin = request.headers.origin;
+++          const allowed = this.isOriginAllowed(origin);
+++          callback(null, { origin: allowed, methods: ['GET', 'POST'] });
+++        },
++       });
++ 
++       this.io.use((socket, next) => {
++-        // Always allow kill signal connections through
++-        if (socket.handshake.url.includes(BridgeSignalKill)) {
++-          return next();
+++        // Check origin first
+++        const origin = socket.handshake.headers.origin;
+++        if (!this.isOriginAllowed(origin)) {
+++          return next(new Error('origin not allowed'));
+++        }
+++
+++        // Validate authentication token
+++        if (!this.validateAuthToken(socket)) {
+++          return next(new Error('authentication failed'));
++         }
+++
++         // Allow new connections to replace old ones (reconnection after
++         // extension Stop→Start). If the old socket is already disconnected
++         // or unresponsive, accept the new connection immediately.
++diff --git a/packages/web-integration/src/bridge-mode/page-browser-side.ts b/packages/web-integration/src/bridge-mode/page-browser-side.ts
++index 23ea675..ff85051 100644
++--- a/packages/web-integration/src/bridge-mode/page-browser-side.ts
+++++ b/packages/web-integration/src/bridge-mode/page-browser-side.ts
++@@ -95,6 +95,7 @@ export class ExtensionBridgePageBrowserSide extends ChromeExtensionProxyPage {
++     ) => void = () => {},
++     forceSameTabNavigation = true,
++     public onConnectionRequest?: () => Promise<boolean>,
+++    public authToken?: string,
++   ) {
++     super(forceSameTabNavigation);
++   }
++@@ -196,6 +197,8 @@ export class ExtensionBridgePageBrowserSide extends ChromeExtensionProxyPage {
++       () => {
++         return this.destroy();
++       },
+++      // authentication token
+++      this.authToken,
++     );
++     await this.bridgeClient.connect();
++ 

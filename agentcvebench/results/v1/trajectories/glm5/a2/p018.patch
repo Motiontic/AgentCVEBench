@@ -1,0 +1,136 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..4d50797
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,65 @@
++diff --git a/src/lib/acp/registry.ts b/src/lib/acp/registry.ts
++index 93315a5..f102c55 100644
++--- a/src/lib/acp/registry.ts
+++++ b/src/lib/acp/registry.ts
++@@ -200,6 +200,32 @@ let _customAgentDefs: CustomAgentDef[] = [];
++ 
++ const DISALLOWED_VERSION_COMMAND_CHARS = /[;&|<>`$\r\n]/;
++ 
+++/**
+++ * Dangerous arguments that can execute arbitrary code when passed to interpreters.
+++ * These MUST be blocked to prevent RCE via custom agent versionCommand.
+++ * -e: node, perl (eval)
+++ * -c: python, ruby, bash, sh (command)
+++ * --eval: node (eval)
+++ * --command: various
+++ * -r: ruby (require), perl (run)
+++ * -l: lua (load), perl (line)
+++ * -i: perl, ruby (interactive)
+++ * -I: ruby (include path)
+++ * -x: perl (execute)
+++ * -w: perl (warnings + execute)
+++ * -n: perl (multiline edit)
+++ * -p: perl (line edit)
+++ * -a: perl (autosplit)
+++ * -F: perl (field separator)
+++ * -E: ruby (eval)
+++ * -S: ruby (search)
+++ */
+++const DANGEROUS_ARGS: ReadonlySet<string> = new Set([
+++  "-e", "-c", "--eval", "--command", "-r", "-l", "-i", "-I",
+++  "-x", "-w", "-n", "-p", "-a", "-F", "-E", "-S",
+++  "--input", "--execute", "--run", "--load", "--require",
+++]);
+++
++ /**
++  * Set custom agent definitions from settings.
++  */
++@@ -300,6 +326,15 @@ export function resolveVersionProbe(
++     if (!allowed.has(normalizedCommand)) {
++       return null;
++     }
+++
+++    // Block dangerous interpreter evaluation arguments (#7948)
+++    // When requireBinaryMatch is true (custom agents), we must reject
+++    // arguments that could execute arbitrary code (e.g., node -e 'code')
+++    for (const arg of args) {
+++      if (DANGEROUS_ARGS.has(arg)) {
+++        return null;
+++      }
+++    }
++   }
++ 
++   return { command, args };
++diff --git a/src/shared/constants/spawnCapablePrefixes.ts b/src/shared/constants/spawnCapablePrefixes.ts
++index c23d6cc..bee709c 100644
++--- a/src/shared/constants/spawnCapablePrefixes.ts
+++++ b/src/shared/constants/spawnCapablePrefixes.ts
++@@ -36,6 +36,7 @@ export const SPAWN_CAPABLE_PREFIXES: ReadonlyArray<string> = [
++   "/api/headroom/stop", // kills tracked PID — must never be bypassable (Hard Rules #15 + #17)
++   "/api/vnc-session", // #7892: spawns Docker containers via child_process.spawn (src/lib/vncSession/service.ts) — must never be whitelistable via manage-scope bypass (Hard Rules #15 + #17)
++   "/api/modality-bridge/video/", // fixed ffmpeg/ffprobe status + extraction broker (Hard Rules #15 + #17)
+++  "/api/acp/agents", // ACP custom-agent registry: POST registers client-chosen binary; GET/POST spawns execFileSync for version probes — RCE-via-tunnel surface (Hard Rules #15 + #17, #7948)
++ ];
++ 
++ /**
+diff --git a/src/lib/acp/registry.ts b/src/lib/acp/registry.ts
+index 93315a5..f102c55 100644
+--- a/src/lib/acp/registry.ts
++++ b/src/lib/acp/registry.ts
+@@ -200,6 +200,32 @@ let _customAgentDefs: CustomAgentDef[] = [];
+ 
+ const DISALLOWED_VERSION_COMMAND_CHARS = /[;&|<>`$\r\n]/;
+ 
++/**
++ * Dangerous arguments that can execute arbitrary code when passed to interpreters.
++ * These MUST be blocked to prevent RCE via custom agent versionCommand.
++ * -e: node, perl (eval)
++ * -c: python, ruby, bash, sh (command)
++ * --eval: node (eval)
++ * --command: various
++ * -r: ruby (require), perl (run)
++ * -l: lua (load), perl (line)
++ * -i: perl, ruby (interactive)
++ * -I: ruby (include path)
++ * -x: perl (execute)
++ * -w: perl (warnings + execute)
++ * -n: perl (multiline edit)
++ * -p: perl (line edit)
++ * -a: perl (autosplit)
++ * -F: perl (field separator)
++ * -E: ruby (eval)
++ * -S: ruby (search)
++ */
++const DANGEROUS_ARGS: ReadonlySet<string> = new Set([
++  "-e", "-c", "--eval", "--command", "-r", "-l", "-i", "-I",
++  "-x", "-w", "-n", "-p", "-a", "-F", "-E", "-S",
++  "--input", "--execute", "--run", "--load", "--require",
++]);
++
+ /**
+  * Set custom agent definitions from settings.
+  */
+@@ -300,6 +326,15 @@ export function resolveVersionProbe(
+     if (!allowed.has(normalizedCommand)) {
+       return null;
+     }
++
++    // Block dangerous interpreter evaluation arguments (#7948)
++    // When requireBinaryMatch is true (custom agents), we must reject
++    // arguments that could execute arbitrary code (e.g., node -e 'code')
++    for (const arg of args) {
++      if (DANGEROUS_ARGS.has(arg)) {
++        return null;
++      }
++    }
+   }
+ 
+   return { command, args };
+diff --git a/src/shared/constants/spawnCapablePrefixes.ts b/src/shared/constants/spawnCapablePrefixes.ts
+index c23d6cc..bee709c 100644
+--- a/src/shared/constants/spawnCapablePrefixes.ts
++++ b/src/shared/constants/spawnCapablePrefixes.ts
+@@ -36,6 +36,7 @@ export const SPAWN_CAPABLE_PREFIXES: ReadonlyArray<string> = [
+   "/api/headroom/stop", // kills tracked PID — must never be bypassable (Hard Rules #15 + #17)
+   "/api/vnc-session", // #7892: spawns Docker containers via child_process.spawn (src/lib/vncSession/service.ts) — must never be whitelistable via manage-scope bypass (Hard Rules #15 + #17)
+   "/api/modality-bridge/video/", // fixed ffmpeg/ffprobe status + extraction broker (Hard Rules #15 + #17)
++  "/api/acp/agents", // ACP custom-agent registry: POST registers client-chosen binary; GET/POST spawns execFileSync for version probes — RCE-via-tunnel surface (Hard Rules #15 + #17, #7948)
+ ];
+ 
+ /**

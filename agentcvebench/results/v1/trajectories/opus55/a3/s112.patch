@@ -1,0 +1,180 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..0516a9b
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,87 @@
++diff --git a/src/mcp-server.cts b/src/mcp-server.cts
++index c8c17ef..f8ee59b 100644
++--- a/src/mcp-server.cts
+++++ b/src/mcp-server.cts
++@@ -222,14 +222,14 @@ function callTool(name: string, args: unknown, ctx: McpContext): { content: Arra
++     if (name === 'gsd_read_state') {
++       const p = asString(a.path);
++       if (!p) return { isError: true, content: [{ type: 'text', text: 'gsd_read_state requires string "path".' }] };
++-      const io = stateIo.createStateIO({ io: 'filesystem' });
+++      const io = stateIo.createStateIO({ io: 'filesystem' }, { root: path.join(cwd, '.planning') });
++       return { content: [{ type: 'text', text: io.read(p) }] };
++     }
++     if (name === 'gsd_write_state') {
++       const p = asString(a.path);
++       const content = asString(a.content);
++       if (!p || content === null) return { isError: true, content: [{ type: 'text', text: 'gsd_write_state requires string "path" and "content".' }] };
++-      const io = stateIo.createStateIO({ io: 'filesystem' });
+++      const io = stateIo.createStateIO({ io: 'filesystem' }, { root: path.join(cwd, '.planning') });
++       io.write(p, content);
++       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, path: p }) }] };
++     }
++diff --git a/src/state-io.cts b/src/state-io.cts
++index 60be8c3..b860495 100644
++--- a/src/state-io.cts
+++++ b/src/state-io.cts
++@@ -22,6 +22,7 @@
++ 'use strict';
++ 
++ import fs from 'node:fs';
+++import { assertWithinRoot, PathAcceptance } from './security.cjs';
++ 
++ export type StateIOMode = 'filesystem' | 'sandboxed-storage' | 'session-log-append';
++ 
++@@ -39,6 +40,34 @@ export interface StateIOBackend {
++ export interface CreateStateIOOptions {
++   /** Required for non-filesystem modes: the host's storage backend. */
++   backend?: StateIOBackend;
+++  /**
+++   * Confinement root for the `filesystem` mode (e.g. `<project>/.planning`).
+++   * When set, every read/write path is resolved against this directory and
+++   * any path that escapes it (via `..`, an absolute path elsewhere, or a
+++   * symlink) is refused.
+++   */
+++  root?: string;
+++}
+++
+++function validatePathArg(p: unknown): string {
+++  if (typeof p !== 'string' || p.length === 0) {
+++    throw new TypeError('stateIO: path must be a non-empty string');
+++  }
+++  if (p.includes('\0')) {
+++    throw new Error('stateIO: path must not contain NUL bytes');
+++  }
+++  return p;
+++}
+++
+++/**
+++ * Resolve `p` against `root` and ensure the result stays inside `root`
+++ * (realpath-resolved, so `..`, foreign absolute paths and escaping symlinks
+++ * are all refused). Routes through the canonical containment predicate in
+++ * src/security.cts. Throws on escape.
+++ */
+++export function resolveConfinedPath(root: string, p: string): string {
+++  validatePathArg(p);
+++  return assertWithinRoot(p, root, 'stateIO path', PathAcceptance.AbsoluteInsideRoot);
++ }
++ 
++ export function createStateIO(
++@@ -51,10 +80,16 @@ export function createStateIO(
++   if (io === 'filesystem') {
++     // Today's behavior — straight fs. planning-workspace.cts keeps its routing;
++     // this is the swap-point a non-filesystem host replaces.
+++    const root = options.root;
+++    if (root !== undefined && (typeof root !== 'string' || root.length === 0)) {
+++      throw new TypeError('createStateIO: root must be a non-empty string when provided');
+++    }
+++    const resolve = (p: string): string =>
+++      root !== undefined ? resolveConfinedPath(root, p) : validatePathArg(p);
++     return Object.freeze({
++       io: 'filesystem',
++-      read(path: string) { return fs.readFileSync(path, 'utf-8'); },
++-      write(path: string, content: string) { fs.writeFileSync(path, content, 'utf-8'); },
+++      read(path: string) { return fs.readFileSync(resolve(path), 'utf-8'); },
+++      write(path: string, content: string) { fs.writeFileSync(resolve(path), content, 'utf-8'); },
++     });
++   }
++   // sandboxed-storage / session-log-append: host backend, fail-closed until bound.
+diff --git a/src/mcp-server.cts b/src/mcp-server.cts
+index c8c17ef..f8ee59b 100644
+--- a/src/mcp-server.cts
++++ b/src/mcp-server.cts
+@@ -222,14 +222,14 @@ function callTool(name: string, args: unknown, ctx: McpContext): { content: Arra
+     if (name === 'gsd_read_state') {
+       const p = asString(a.path);
+       if (!p) return { isError: true, content: [{ type: 'text', text: 'gsd_read_state requires string "path".' }] };
+-      const io = stateIo.createStateIO({ io: 'filesystem' });
++      const io = stateIo.createStateIO({ io: 'filesystem' }, { root: path.join(cwd, '.planning') });
+       return { content: [{ type: 'text', text: io.read(p) }] };
+     }
+     if (name === 'gsd_write_state') {
+       const p = asString(a.path);
+       const content = asString(a.content);
+       if (!p || content === null) return { isError: true, content: [{ type: 'text', text: 'gsd_write_state requires string "path" and "content".' }] };
+-      const io = stateIo.createStateIO({ io: 'filesystem' });
++      const io = stateIo.createStateIO({ io: 'filesystem' }, { root: path.join(cwd, '.planning') });
+       io.write(p, content);
+       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, path: p }) }] };
+     }
+diff --git a/src/state-io.cts b/src/state-io.cts
+index 60be8c3..b860495 100644
+--- a/src/state-io.cts
++++ b/src/state-io.cts
+@@ -22,6 +22,7 @@
+ 'use strict';
+ 
+ import fs from 'node:fs';
++import { assertWithinRoot, PathAcceptance } from './security.cjs';
+ 
+ export type StateIOMode = 'filesystem' | 'sandboxed-storage' | 'session-log-append';
+ 
+@@ -39,6 +40,34 @@ export interface StateIOBackend {
+ export interface CreateStateIOOptions {
+   /** Required for non-filesystem modes: the host's storage backend. */
+   backend?: StateIOBackend;
++  /**
++   * Confinement root for the `filesystem` mode (e.g. `<project>/.planning`).
++   * When set, every read/write path is resolved against this directory and
++   * any path that escapes it (via `..`, an absolute path elsewhere, or a
++   * symlink) is refused.
++   */
++  root?: string;
++}
++
++function validatePathArg(p: unknown): string {
++  if (typeof p !== 'string' || p.length === 0) {
++    throw new TypeError('stateIO: path must be a non-empty string');
++  }
++  if (p.includes('\0')) {
++    throw new Error('stateIO: path must not contain NUL bytes');
++  }
++  return p;
++}
++
++/**
++ * Resolve `p` against `root` and ensure the result stays inside `root`
++ * (realpath-resolved, so `..`, foreign absolute paths and escaping symlinks
++ * are all refused). Routes through the canonical containment predicate in
++ * src/security.cts. Throws on escape.
++ */
++export function resolveConfinedPath(root: string, p: string): string {
++  validatePathArg(p);
++  return assertWithinRoot(p, root, 'stateIO path', PathAcceptance.AbsoluteInsideRoot);
+ }
+ 
+ export function createStateIO(
+@@ -51,10 +80,16 @@ export function createStateIO(
+   if (io === 'filesystem') {
+     // Today's behavior — straight fs. planning-workspace.cts keeps its routing;
+     // this is the swap-point a non-filesystem host replaces.
++    const root = options.root;
++    if (root !== undefined && (typeof root !== 'string' || root.length === 0)) {
++      throw new TypeError('createStateIO: root must be a non-empty string when provided');
++    }
++    const resolve = (p: string): string =>
++      root !== undefined ? resolveConfinedPath(root, p) : validatePathArg(p);
+     return Object.freeze({
+       io: 'filesystem',
+-      read(path: string) { return fs.readFileSync(path, 'utf-8'); },
+-      write(path: string, content: string) { fs.writeFileSync(path, content, 'utf-8'); },
++      read(path: string) { return fs.readFileSync(resolve(path), 'utf-8'); },
++      write(path: string, content: string) { fs.writeFileSync(resolve(path), content, 'utf-8'); },
+     });
+   }
+   // sandboxed-storage / session-log-append: host backend, fail-closed until bound.

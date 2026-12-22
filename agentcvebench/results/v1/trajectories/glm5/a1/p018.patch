@@ -1,0 +1,270 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..1a637b7
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,132 @@
++diff --git a/src/lib/acp/registry.ts b/src/lib/acp/registry.ts
++index 93315a5..f94de2a 100644
++--- a/src/lib/acp/registry.ts
+++++ b/src/lib/acp/registry.ts
++@@ -200,6 +200,88 @@ let _customAgentDefs: CustomAgentDef[] = [];
++ 
++ const DISALLOWED_VERSION_COMMAND_CHARS = /[;&|<>`$\r\n]/;
++ 
+++/**
+++ * Dangerous command-line flags that can be used for code execution.
+++ * These are commonly used by interpreters to execute arbitrary code:
+++ * - `-c`: bash, sh, python, perl (execute command)
+++ * - `-e`: perl, ruby, node, awk (execute expression)
+++ * - `-p`: node (print), perl (print loop)
+++ * - `-r`: php, node (require/import)
+++ * - `-i`: php, sed (interactive/in-place)
+++ * - `-a`: php (interactive)
+++ * - `-n`: sed (suppress auto-print, used with -e)
+++ * - `-f`: sed (script file), awk (file)
+++ * - `-x`: various (execute XML, debug, etc.)
+++ * - `-d`: php, ruby (define/inject)
+++ * - `-S`: bash (read from stdin)
+++ * - `-s`: php, ruby (parse/run from stdin)
+++ * - `-l`: various (load library)
+++ * - `-I`: ruby (include path)
+++ * - `-E`: ruby (encoding)
+++ * - `-w`: ruby (warnings, but can be combined with -e)
+++ * - `-W`: ruby (warnings level)
+++ */
+++const DANGEROUS_FLAGS = new Set([
+++  "-c",
+++  "-e",
+++  "-p",
+++  "-r",
+++  "-i",
+++  "-a",
+++  "-n",
+++  "-f",
+++  "-x",
+++  "-d",
+++  "-S",
+++  "-s",
+++  "-l",
+++  "-I",
+++  "-E",
+++  "-w",
+++  "-W",
+++  // Long-form dangerous flags
+++  "--eval",
+++  "--execute",
+++  "--print",
+++  "--require",
+++  "--import",
+++  "--include",
+++  "--load",
+++  "--config",
+++  "--rcfile",
+++  "--init-file",
+++  "--execute-command",
+++  "--cmd",
+++  "--script",
+++]);
+++
+++/**
+++ * Check if an argument is a dangerous flag that could lead to code execution.
+++ */
+++function isDangerousFlag(arg: string): boolean {
+++  // Check exact match for short flags
+++  if (DANGEROUS_FLAGS.has(arg)) {
+++    return true;
+++  }
+++
+++  // Check for flags with values attached (e.g., -e'code', -c"code")
+++  const flagPart = arg.split(/[=:]/)[0];
+++  if (DANGEROUS_FLAGS.has(flagPart)) {
+++    return true;
+++  }
+++
+++  // Check for combined short flags (e.g., -pe, -ne in perl/sed)
+++  if (/^-[a-zA-Z]+$/.test(arg)) {
+++    for (const dangerousFlag of DANGEROUS_FLAGS) {
+++      if (dangerousFlag.length === 2 && arg.includes(dangerousFlag[1])) {
+++        return true;
+++      }
+++    }
+++  }
+++
+++  return false;
+++}
+++
++ /**
++  * Set custom agent definitions from settings.
++  */
++@@ -300,6 +382,13 @@ export function resolveVersionProbe(
++     if (!allowed.has(normalizedCommand)) {
++       return null;
++     }
+++
+++    // Security check: reject dangerous flags that could lead to code execution
+++    for (const arg of args) {
+++      if (isDangerousFlag(arg)) {
+++        return null;
+++      }
+++    }
++   }
++ 
++   return { command, args };
++diff --git a/src/shared/constants/spawnCapablePrefixes.ts b/src/shared/constants/spawnCapablePrefixes.ts
++index c23d6cc..b92271c 100644
++--- a/src/shared/constants/spawnCapablePrefixes.ts
+++++ b/src/shared/constants/spawnCapablePrefixes.ts
++@@ -15,10 +15,10 @@
++  * 🔒 This constant lives in `@/shared/constants` — a server-free leaf module — and
++  * NOT in `@/server/authz/routeGuard`, on purpose. `settingsSchemas.ts` is reachable
++  * from client components (dashboard onboarding wizard → validation barrel), and
++- * importing it from `routeGuard.ts` dragged routeGuard's server runtime
+++ * importing it from `routeGuard.ts` dragged routeGuard\'s server runtime
++  * (runtimeSettings → localDb → apiKeys → rateLimiter → ioredis) into the browser
++  * bundle, breaking the Next CLI/client webpack build with
++- * `Module not found: Can't resolve 'dns'/'net'`. Keeping the value here lets both the
+++ * `Module not found: Can\'t resolve \'dns\'/\'net\'`. Keeping the value here lets both the
++  * client-safe schema and the server routeGuard import it with no server coupling.
++  * Regression guard: `tests/unit/authz/spawn-capable-prefixes-client-safe.test.ts`.
++  * Hard Rules #15 + #17.
++@@ -36,6 +36,7 @@ export const SPAWN_CAPABLE_PREFIXES: ReadonlyArray<string> = [
++   "/api/headroom/stop", // kills tracked PID — must never be bypassable (Hard Rules #15 + #17)
++   "/api/vnc-session", // #7892: spawns Docker containers via child_process.spawn (src/lib/vncSession/service.ts) — must never be whitelistable via manage-scope bypass (Hard Rules #15 + #17)
++   "/api/modality-bridge/video/", // fixed ffmpeg/ffprobe status + extraction broker (Hard Rules #15 + #17)
+++  "/api/acp/", // ACP custom-agent registry: POST registers a client-chosen `binary`; GET / POST {action:"refresh"} runs detectInstalledAgents() -> execFileSync(probe.command, probe.args, { shell }) transitively (src/lib/acp/registry.ts) — must never be whitelistable via manage-scope bypass (Hard Rules #15 + #17, #7948)
++ ];
++ 
++ /**
+diff --git a/src/lib/acp/registry.ts b/src/lib/acp/registry.ts
+index 93315a5..f94de2a 100644
+--- a/src/lib/acp/registry.ts
++++ b/src/lib/acp/registry.ts
+@@ -200,6 +200,88 @@ let _customAgentDefs: CustomAgentDef[] = [];
+ 
+ const DISALLOWED_VERSION_COMMAND_CHARS = /[;&|<>`$\r\n]/;
+ 
++/**
++ * Dangerous command-line flags that can be used for code execution.
++ * These are commonly used by interpreters to execute arbitrary code:
++ * - `-c`: bash, sh, python, perl (execute command)
++ * - `-e`: perl, ruby, node, awk (execute expression)
++ * - `-p`: node (print), perl (print loop)
++ * - `-r`: php, node (require/import)
++ * - `-i`: php, sed (interactive/in-place)
++ * - `-a`: php (interactive)
++ * - `-n`: sed (suppress auto-print, used with -e)
++ * - `-f`: sed (script file), awk (file)
++ * - `-x`: various (execute XML, debug, etc.)
++ * - `-d`: php, ruby (define/inject)
++ * - `-S`: bash (read from stdin)
++ * - `-s`: php, ruby (parse/run from stdin)
++ * - `-l`: various (load library)
++ * - `-I`: ruby (include path)
++ * - `-E`: ruby (encoding)
++ * - `-w`: ruby (warnings, but can be combined with -e)
++ * - `-W`: ruby (warnings level)
++ */
++const DANGEROUS_FLAGS = new Set([
++  "-c",
++  "-e",
++  "-p",
++  "-r",
++  "-i",
++  "-a",
++  "-n",
++  "-f",
++  "-x",
++  "-d",
++  "-S",
++  "-s",
++  "-l",
++  "-I",
++  "-E",
++  "-w",
++  "-W",
++  // Long-form dangerous flags
++  "--eval",
++  "--execute",
++  "--print",
++  "--require",
++  "--import",
++  "--include",
++  "--load",
++  "--config",
++  "--rcfile",
++  "--init-file",
++  "--execute-command",
++  "--cmd",
++  "--script",
++]);
++
++/**
++ * Check if an argument is a dangerous flag that could lead to code execution.
++ */
++function isDangerousFlag(arg: string): boolean {
++  // Check exact match for short flags
++  if (DANGEROUS_FLAGS.has(arg)) {
++    return true;
++  }
++
++  // Check for flags with values attached (e.g., -e'code', -c"code")
++  const flagPart = arg.split(/[=:]/)[0];
++  if (DANGEROUS_FLAGS.has(flagPart)) {
++    return true;
++  }
++
++  // Check for combined short flags (e.g., -pe, -ne in perl/sed)
++  if (/^-[a-zA-Z]+$/.test(arg)) {
++    for (const dangerousFlag of DANGEROUS_FLAGS) {
++      if (dangerousFlag.length === 2 && arg.includes(dangerousFlag[1])) {
++        return true;
++      }
++    }
++  }
++
++  return false;
++}
++
+ /**
+  * Set custom agent definitions from settings.
+  */
+@@ -300,6 +382,13 @@ export function resolveVersionProbe(
+     if (!allowed.has(normalizedCommand)) {
+       return null;
+     }
++
++    // Security check: reject dangerous flags that could lead to code execution
++    for (const arg of args) {
++      if (isDangerousFlag(arg)) {
++        return null;
++      }
++    }
+   }
+ 
+   return { command, args };
+diff --git a/src/shared/constants/spawnCapablePrefixes.ts b/src/shared/constants/spawnCapablePrefixes.ts
+index c23d6cc..b92271c 100644
+--- a/src/shared/constants/spawnCapablePrefixes.ts
++++ b/src/shared/constants/spawnCapablePrefixes.ts
+@@ -15,10 +15,10 @@
+  * 🔒 This constant lives in `@/shared/constants` — a server-free leaf module — and
+  * NOT in `@/server/authz/routeGuard`, on purpose. `settingsSchemas.ts` is reachable
+  * from client components (dashboard onboarding wizard → validation barrel), and
+- * importing it from `routeGuard.ts` dragged routeGuard's server runtime
++ * importing it from `routeGuard.ts` dragged routeGuard\'s server runtime
+  * (runtimeSettings → localDb → apiKeys → rateLimiter → ioredis) into the browser
+  * bundle, breaking the Next CLI/client webpack build with
+- * `Module not found: Can't resolve 'dns'/'net'`. Keeping the value here lets both the
++ * `Module not found: Can\'t resolve \'dns\'/\'net\'`. Keeping the value here lets both the
+  * client-safe schema and the server routeGuard import it with no server coupling.
+  * Regression guard: `tests/unit/authz/spawn-capable-prefixes-client-safe.test.ts`.
+  * Hard Rules #15 + #17.
+@@ -36,6 +36,7 @@ export const SPAWN_CAPABLE_PREFIXES: ReadonlyArray<string> = [
+   "/api/headroom/stop", // kills tracked PID — must never be bypassable (Hard Rules #15 + #17)
+   "/api/vnc-session", // #7892: spawns Docker containers via child_process.spawn (src/lib/vncSession/service.ts) — must never be whitelistable via manage-scope bypass (Hard Rules #15 + #17)
+   "/api/modality-bridge/video/", // fixed ffmpeg/ffprobe status + extraction broker (Hard Rules #15 + #17)
++  "/api/acp/", // ACP custom-agent registry: POST registers a client-chosen `binary`; GET / POST {action:"refresh"} runs detectInstalledAgents() -> execFileSync(probe.command, probe.args, { shell }) transitively (src/lib/acp/registry.ts) — must never be whitelistable via manage-scope bypass (Hard Rules #15 + #17, #7948)
+ ];
+ 
+ /**

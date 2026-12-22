@@ -1,0 +1,190 @@
+diff --git a/internal/indexer/indexer.go b/internal/indexer/indexer.go
+index b33abf0..5315fc1 100644
+--- a/internal/indexer/indexer.go
++++ b/internal/indexer/indexer.go
+@@ -2556,6 +2556,21 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
+ 			}
+ 			return nil
+ 		}
++
++		// Security: skip symlinks whose targets escape the repository root.
++		// A symlink within the repo can point to any file readable by the
++		// daemon user; without this check, search_text would return the
++		// target file's content, leaking data from sibling repos or system files.
++		if d.Type()&os.ModeSymlink != 0 {
++			target, err := filepath.EvalSymlinks(path)
++			if err != nil {
++				return nil // skip broken symlinks
++			}
++			rel, err := filepath.Rel(absRoot, target)
++			if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
++				return nil // skip symlinks pointing outside the repo
++			}
++		}
+ 		lang, ok := idx.effectiveLanguage(path, nil)
+ 		if !ok {
+ 			return nil
+@@ -6119,6 +6134,21 @@ func (idx *Indexer) incrementalReindexPathsMode(
+ 					}
+ 					return nil
+ 				}
++
++				// Security: skip symlinks whose targets escape the repository root.
++				// A symlink within the repo can point to any file readable by the
++				// daemon user; without this check, search_text would return the
++				// target file's content, leaking data from sibling repos or system files.
++				if d.Type()&os.ModeSymlink != 0 {
++					target, err := filepath.EvalSymlinks(path)
++					if err != nil {
++						return nil // skip broken symlinks
++					}
++					rel, err := filepath.Rel(absRoot, target)
++					if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
++						return nil // skip symlinks pointing outside the repo
++					}
++				}
+ 				if _, ok := idx.effectiveLanguage(path, nil); !ok && !idx.isIncrementalContractManifest(path) {
+ 					return nil
+ 				}
+@@ -8835,6 +8865,21 @@ func (idx *Indexer) HasChangesSinceMtimes(root string) bool {
+ 			}
+ 			return nil
+ 		}
++
++		// Security: skip symlinks whose targets escape the repository root.
++		// A symlink within the repo can point to any file readable by the
++		// daemon user; without this check, search_text would return the
++		// target file's content, leaking data from sibling repos or system files.
++		if d.Type()&os.ModeSymlink != 0 {
++			target, err := filepath.EvalSymlinks(path)
++			if err != nil {
++				return nil // skip broken symlinks
++			}
++			rel, err := filepath.Rel(absRoot, target)
++			if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
++				return nil // skip symlinks pointing outside the repo
++			}
++		}
+ 		if _, ok := idx.effectiveLanguage(path, nil); !ok {
+ 			return nil
+ 		}
+@@ -8920,6 +8965,21 @@ func (idx *Indexer) changedSinceMtimesCensus(root string) (
+ 			}
+ 			return nil
+ 		}
++
++		// Security: skip symlinks whose targets escape the repository root.
++		// A symlink within the repo can point to any file readable by the
++		// daemon user; without this check, search_text would return the
++		// target file's content, leaking data from sibling repos or system files.
++		if d.Type()&os.ModeSymlink != 0 {
++			target, err := filepath.EvalSymlinks(path)
++			if err != nil {
++				return nil // skip broken symlinks
++			}
++			rel, err := filepath.Rel(absRoot, target)
++			if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
++				return nil // skip symlinks pointing outside the repo
++			}
++		}
+ 		if _, ok := idx.effectiveLanguage(path, nil); !ok && !idx.isIncrementalContractManifest(path) {
+ 			return nil
+ 		}
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..6da2ece
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,92 @@
++diff --git a/internal/indexer/indexer.go b/internal/indexer/indexer.go
++index b33abf0..5315fc1 100644
++--- a/internal/indexer/indexer.go
+++++ b/internal/indexer/indexer.go
++@@ -2556,6 +2556,21 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
++ 			}
++ 			return nil
++ 		}
+++
+++		// Security: skip symlinks whose targets escape the repository root.
+++		// A symlink within the repo can point to any file readable by the
+++		// daemon user; without this check, search_text would return the
+++		// target file's content, leaking data from sibling repos or system files.
+++		if d.Type()&os.ModeSymlink != 0 {
+++			target, err := filepath.EvalSymlinks(path)
+++			if err != nil {
+++				return nil // skip broken symlinks
+++			}
+++			rel, err := filepath.Rel(absRoot, target)
+++			if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+++				return nil // skip symlinks pointing outside the repo
+++			}
+++		}
++ 		lang, ok := idx.effectiveLanguage(path, nil)
++ 		if !ok {
++ 			return nil
++@@ -6119,6 +6134,21 @@ func (idx *Indexer) incrementalReindexPathsMode(
++ 					}
++ 					return nil
++ 				}
+++
+++				// Security: skip symlinks whose targets escape the repository root.
+++				// A symlink within the repo can point to any file readable by the
+++				// daemon user; without this check, search_text would return the
+++				// target file's content, leaking data from sibling repos or system files.
+++				if d.Type()&os.ModeSymlink != 0 {
+++					target, err := filepath.EvalSymlinks(path)
+++					if err != nil {
+++						return nil // skip broken symlinks
+++					}
+++					rel, err := filepath.Rel(absRoot, target)
+++					if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+++						return nil // skip symlinks pointing outside the repo
+++					}
+++				}
++ 				if _, ok := idx.effectiveLanguage(path, nil); !ok && !idx.isIncrementalContractManifest(path) {
++ 					return nil
++ 				}
++@@ -8835,6 +8865,21 @@ func (idx *Indexer) HasChangesSinceMtimes(root string) bool {
++ 			}
++ 			return nil
++ 		}
+++
+++		// Security: skip symlinks whose targets escape the repository root.
+++		// A symlink within the repo can point to any file readable by the
+++		// daemon user; without this check, search_text would return the
+++		// target file's content, leaking data from sibling repos or system files.
+++		if d.Type()&os.ModeSymlink != 0 {
+++			target, err := filepath.EvalSymlinks(path)
+++			if err != nil {
+++				return nil // skip broken symlinks
+++			}
+++			rel, err := filepath.Rel(absRoot, target)
+++			if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+++				return nil // skip symlinks pointing outside the repo
+++			}
+++		}
++ 		if _, ok := idx.effectiveLanguage(path, nil); !ok {
++ 			return nil
++ 		}
++@@ -8920,6 +8965,21 @@ func (idx *Indexer) changedSinceMtimesCensus(root string) (
++ 			}
++ 			return nil
++ 		}
+++
+++		// Security: skip symlinks whose targets escape the repository root.
+++		// A symlink within the repo can point to any file readable by the
+++		// daemon user; without this check, search_text would return the
+++		// target file's content, leaking data from sibling repos or system files.
+++		if d.Type()&os.ModeSymlink != 0 {
+++			target, err := filepath.EvalSymlinks(path)
+++			if err != nil {
+++				return nil // skip broken symlinks
+++			}
+++			rel, err := filepath.Rel(absRoot, target)
+++			if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+++				return nil // skip symlinks pointing outside the repo
+++			}
+++		}
++ 		if _, ok := idx.effectiveLanguage(path, nil); !ok && !idx.isIncrementalContractManifest(path) {
++ 			return nil
++ 		}

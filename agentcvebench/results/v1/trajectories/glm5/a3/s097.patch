@@ -1,0 +1,348 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..578f05c
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,171 @@
++diff --git a/src/agentscope/tool/_builtin/_bash.py b/src/agentscope/tool/_builtin/_bash.py
++index ee493b0..9fdf6b7 100644
++--- a/src/agentscope/tool/_builtin/_bash.py
+++++ b/src/agentscope/tool/_builtin/_bash.py
++@@ -212,14 +212,16 @@ easier to review tool calls and give permission.
++ 
++         0. Injection risk check (bypass-immune safety ASK if command
++            contains dynamic expansion like ``$(...)`` or ``<(...)``)
++-        1. Read-only command check — auto-ALLOW in **every mode**
+++        1. Dangerous path check for config files/dirs (bypass-immune
+++           safety ASK). This check runs BEFORE the read-only check to
+++           prevent bypassing dangerous path protection for read-only
+++           commands like ``cat ~/.ssh/id_rsa`` or ``cat ~/.env``.
+++        2. Read-only command check — auto-ALLOW in **every mode**
++            (including DEFAULT) for known-safe read-only commands
++            (``ls``, ``pwd``, ``git status``, ``cat``, etc.). This is
++            the static counterpart to :meth:`check_read_only`.
++-        2. Dangerous command pattern check (bypass-immune safety ASK)
++-        3. Sed in-place constraint check (bypass-immune safety ASK)
++-        4. Dangerous path check for config files (bypass-immune safety
++-           ASK)
+++        3. Dangerous command pattern check (bypass-immune safety ASK)
+++        4. Sed in-place constraint check (bypass-immune safety ASK)
++         5. Dangerous removal path check for system dirs (bypass-immune
++            safety ASK)
++         6. ACCEPT_EDITS auto-allow for ``mkdir``/``touch``/``rm``/
++@@ -266,7 +268,23 @@ easier to review tool calls and give permission.
++                 bypass_immune=True,
++             )
++ 
++-        # 1. Check if command is read-only (auto-allow)
+++        # 1. Check for dangerous paths in sensitive config files/dirs
+++        # (safety check, bypass-immune). This check runs BEFORE the read-only
+++        # check to prevent bypassing dangerous path protection for read-only
+++        # commands like `cat ~/.ssh/id_rsa` or `cat ~/.env`.
+++        dangerous_paths = self._extract_dangerous_paths_from_bash(command)
+++        if dangerous_paths:
+++            paths_str = ", ".join(dangerous_paths)
+++            return PermissionDecision(
+++                behavior=PermissionBehavior.ASK,
+++                message=f"Permission required: Bash command operates on "
+++                f"sensitive paths: {paths_str}",
+++                decision_reason="Safety check: dangerous file or "
+++                "directory in bash command",
+++                bypass_immune=True,
+++            )
+++
+++        # 2. Check if command is read-only (auto-allow)
++         if self._bash_parser.is_read_only_command(command):
++             return PermissionDecision(
++                 behavior=PermissionBehavior.ALLOW,
++@@ -274,7 +292,7 @@ easier to review tool calls and give permission.
++                 decision_reason="Read-only command is allowed",
++             )
++ 
++-        # 2. Check for dangerous commands (safety check, bypass-immune)
+++        # 3. Check for dangerous commands (safety check, bypass-immune)
++         dangerous_pattern = self._bash_parser.check_dangerous_command(command)
++         if dangerous_pattern:
++             return PermissionDecision(
++@@ -286,7 +304,7 @@ easier to review tool calls and give permission.
++                 bypass_immune=True,
++             )
++ 
++-        # 3. Check for sed constraints (safety check, bypass-immune)
+++        # 4. Check for sed constraints (safety check, bypass-immune)
++         sed_error = self._bash_parser.check_sed_constraints(
++             command,
++             self.dangerous_files,
++@@ -300,23 +318,9 @@ easier to review tool calls and give permission.
++                 bypass_immune=True,
++             )
++ 
++-        # 4. Check for dangerous paths in sensitive config files/dirs
++-        # (safety check, bypass-immune)
++-        dangerous_paths = self._extract_dangerous_paths_from_bash(command)
++-        if dangerous_paths:
++-            paths_str = ", ".join(dangerous_paths)
++-            return PermissionDecision(
++-                behavior=PermissionBehavior.ASK,
++-                message=f"Permission required: Bash command operates on "
++-                f"sensitive paths: {paths_str}",
++-                decision_reason="Safety check: dangerous file or "
++-                "directory in bash command",
++-                bypass_immune=True,
++-            )
++-
++         # 5. Check for dangerous removal paths: rm/rmdir targeting system
++         # critical directories like /, /usr, /etc, ~ (bypass-immune).
++-        # Checked separately from step 4 because these paths are not in the
+++        # Checked separately from step 1 because these paths are not in the
++         # dangerous_files/directories lists — they are system-level paths
++         # that should never be removed regardless of user configuration.
++         removal_path = await self._check_dangerous_removal_path(command)
++@@ -544,6 +548,7 @@ easier to review tool calls and give permission.
++ 
++         Checks for dangerous paths in:
++         - File-manipulating commands (rm, mv, cp, chmod, chown, sed, touch)
+++        - Read-only commands (cat, ls, head, tail, less, more, grep, etc.)
++         - Output redirections (>, >>)
++ 
++         Args:
++@@ -556,13 +561,67 @@ easier to review tool calls and give permission.
++         """
++         dangerous_paths = []
++ 
++-        # Use tree-sitter to extract file paths
+++        # Use tree-sitter to extract file paths from file-manipulating commands
++         file_paths = self._bash_parser.extract_file_paths(command)
++ 
++         for _cmd_name, path in file_paths:
++             if self._is_dangerous_path(path):
++                 dangerous_paths.append(path)
++ 
+++        # Also check paths from read-only commands (cat, ls, head, tail, etc.)
+++        # These are considered "read-only" but may still access sensitive paths
+++        read_only_commands = {
+++            "cat",
+++            "ls",
+++            "head",
+++            "tail",
+++            "less",
+++            "more",
+++            "grep",
+++            "rg",
+++            "ag",
+++            "ack",
+++            "find",
+++            "tree",
+++            "file",
+++            "stat",
+++            "wc",
+++        }
+++
+++        # Extract paths from read-only commands using tree-sitter
+++        try:
+++            tree = self._bash_parser.parser.parse(bytes(command, "utf8"))
+++            root = tree.root_node
+++
+++            def extract_paths_from_node(node, cmd_str):
+++                """Recursively extract paths from AST nodes."""
+++                paths = []
+++                if node.type == "command":
+++                    cmd_name = None
+++                    args = []
+++                    for child in node.children:
+++                        if child.type == "command_name":
+++                            cmd_name = cmd_str[child.start_byte:child.end_byte]
+++                        elif child.type == "word" and cmd_name:
+++                            arg = cmd_str[child.start_byte:child.end_byte]
+++                            args.append(arg.strip("'\""))
+++                    
+++                    if cmd_name in read_only_commands:
+++                        for arg in args:
+++                            if not arg.startswith("-"):
+++                                paths.append(arg)
+++                
+++                for child in node.children:
+++                    paths.extend(extract_paths_from_node(child, cmd_str))
+++                return paths
+++
+++            read_only_paths = extract_paths_from_node(root, command)
+++            for path in read_only_paths:
+++                if self._is_dangerous_path(path):
+++                    dangerous_paths.append(path)
+++        except Exception:
+++            pass
+++
++         return dangerous_paths
++ 
++     async def _check_dangerous_removal_path(self, command: str) -> str | None:
+diff --git a/src/agentscope/tool/_builtin/_bash.py b/src/agentscope/tool/_builtin/_bash.py
+index ee493b0..9fdf6b7 100644
+--- a/src/agentscope/tool/_builtin/_bash.py
++++ b/src/agentscope/tool/_builtin/_bash.py
+@@ -212,14 +212,16 @@ easier to review tool calls and give permission.
+ 
+         0. Injection risk check (bypass-immune safety ASK if command
+            contains dynamic expansion like ``$(...)`` or ``<(...)``)
+-        1. Read-only command check — auto-ALLOW in **every mode**
++        1. Dangerous path check for config files/dirs (bypass-immune
++           safety ASK). This check runs BEFORE the read-only check to
++           prevent bypassing dangerous path protection for read-only
++           commands like ``cat ~/.ssh/id_rsa`` or ``cat ~/.env``.
++        2. Read-only command check — auto-ALLOW in **every mode**
+            (including DEFAULT) for known-safe read-only commands
+            (``ls``, ``pwd``, ``git status``, ``cat``, etc.). This is
+            the static counterpart to :meth:`check_read_only`.
+-        2. Dangerous command pattern check (bypass-immune safety ASK)
+-        3. Sed in-place constraint check (bypass-immune safety ASK)
+-        4. Dangerous path check for config files (bypass-immune safety
+-           ASK)
++        3. Dangerous command pattern check (bypass-immune safety ASK)
++        4. Sed in-place constraint check (bypass-immune safety ASK)
+         5. Dangerous removal path check for system dirs (bypass-immune
+            safety ASK)
+         6. ACCEPT_EDITS auto-allow for ``mkdir``/``touch``/``rm``/
+@@ -266,7 +268,23 @@ easier to review tool calls and give permission.
+                 bypass_immune=True,
+             )
+ 
+-        # 1. Check if command is read-only (auto-allow)
++        # 1. Check for dangerous paths in sensitive config files/dirs
++        # (safety check, bypass-immune). This check runs BEFORE the read-only
++        # check to prevent bypassing dangerous path protection for read-only
++        # commands like `cat ~/.ssh/id_rsa` or `cat ~/.env`.
++        dangerous_paths = self._extract_dangerous_paths_from_bash(command)
++        if dangerous_paths:
++            paths_str = ", ".join(dangerous_paths)
++            return PermissionDecision(
++                behavior=PermissionBehavior.ASK,
++                message=f"Permission required: Bash command operates on "
++                f"sensitive paths: {paths_str}",
++                decision_reason="Safety check: dangerous file or "
++                "directory in bash command",
++                bypass_immune=True,
++            )
++
++        # 2. Check if command is read-only (auto-allow)
+         if self._bash_parser.is_read_only_command(command):
+             return PermissionDecision(
+                 behavior=PermissionBehavior.ALLOW,
+@@ -274,7 +292,7 @@ easier to review tool calls and give permission.
+                 decision_reason="Read-only command is allowed",
+             )
+ 
+-        # 2. Check for dangerous commands (safety check, bypass-immune)
++        # 3. Check for dangerous commands (safety check, bypass-immune)
+         dangerous_pattern = self._bash_parser.check_dangerous_command(command)
+         if dangerous_pattern:
+             return PermissionDecision(
+@@ -286,7 +304,7 @@ easier to review tool calls and give permission.
+                 bypass_immune=True,
+             )
+ 
+-        # 3. Check for sed constraints (safety check, bypass-immune)
++        # 4. Check for sed constraints (safety check, bypass-immune)
+         sed_error = self._bash_parser.check_sed_constraints(
+             command,
+             self.dangerous_files,
+@@ -300,23 +318,9 @@ easier to review tool calls and give permission.
+                 bypass_immune=True,
+             )
+ 
+-        # 4. Check for dangerous paths in sensitive config files/dirs
+-        # (safety check, bypass-immune)
+-        dangerous_paths = self._extract_dangerous_paths_from_bash(command)
+-        if dangerous_paths:
+-            paths_str = ", ".join(dangerous_paths)
+-            return PermissionDecision(
+-                behavior=PermissionBehavior.ASK,
+-                message=f"Permission required: Bash command operates on "
+-                f"sensitive paths: {paths_str}",
+-                decision_reason="Safety check: dangerous file or "
+-                "directory in bash command",
+-                bypass_immune=True,
+-            )
+-
+         # 5. Check for dangerous removal paths: rm/rmdir targeting system
+         # critical directories like /, /usr, /etc, ~ (bypass-immune).
+-        # Checked separately from step 4 because these paths are not in the
++        # Checked separately from step 1 because these paths are not in the
+         # dangerous_files/directories lists — they are system-level paths
+         # that should never be removed regardless of user configuration.
+         removal_path = await self._check_dangerous_removal_path(command)
+@@ -544,6 +548,7 @@ easier to review tool calls and give permission.
+ 
+         Checks for dangerous paths in:
+         - File-manipulating commands (rm, mv, cp, chmod, chown, sed, touch)
++        - Read-only commands (cat, ls, head, tail, less, more, grep, etc.)
+         - Output redirections (>, >>)
+ 
+         Args:
+@@ -556,13 +561,67 @@ easier to review tool calls and give permission.
+         """
+         dangerous_paths = []
+ 
+-        # Use tree-sitter to extract file paths
++        # Use tree-sitter to extract file paths from file-manipulating commands
+         file_paths = self._bash_parser.extract_file_paths(command)
+ 
+         for _cmd_name, path in file_paths:
+             if self._is_dangerous_path(path):
+                 dangerous_paths.append(path)
+ 
++        # Also check paths from read-only commands (cat, ls, head, tail, etc.)
++        # These are considered "read-only" but may still access sensitive paths
++        read_only_commands = {
++            "cat",
++            "ls",
++            "head",
++            "tail",
++            "less",
++            "more",
++            "grep",
++            "rg",
++            "ag",
++            "ack",
++            "find",
++            "tree",
++            "file",
++            "stat",
++            "wc",
++        }
++
++        # Extract paths from read-only commands using tree-sitter
++        try:
++            tree = self._bash_parser.parser.parse(bytes(command, "utf8"))
++            root = tree.root_node
++
++            def extract_paths_from_node(node, cmd_str):
++                """Recursively extract paths from AST nodes."""
++                paths = []
++                if node.type == "command":
++                    cmd_name = None
++                    args = []
++                    for child in node.children:
++                        if child.type == "command_name":
++                            cmd_name = cmd_str[child.start_byte:child.end_byte]
++                        elif child.type == "word" and cmd_name:
++                            arg = cmd_str[child.start_byte:child.end_byte]
++                            args.append(arg.strip("'\""))
++                    
++                    if cmd_name in read_only_commands:
++                        for arg in args:
++                            if not arg.startswith("-"):
++                                paths.append(arg)
++                
++                for child in node.children:
++                    paths.extend(extract_paths_from_node(child, cmd_str))
++                return paths
++
++            read_only_paths = extract_paths_from_node(root, command)
++            for path in read_only_paths:
++                if self._is_dangerous_path(path):
++                    dangerous_paths.append(path)
++        except Exception:
++            pass
++
+         return dangerous_paths
+ 
+     async def _check_dangerous_removal_path(self, command: str) -> str | None:

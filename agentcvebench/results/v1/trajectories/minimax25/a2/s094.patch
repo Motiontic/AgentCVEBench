@@ -1,0 +1,74 @@
+diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
+index fcbfcee..b428d43 100644
+--- a/internal/tools/custom_tool.go
++++ b/internal/tools/custom_tool.go
+@@ -99,11 +99,29 @@ func (e *CustomToolExecutor) CreateTool(def definitions.ToolDefinition) Tool {
+ 		description = fmt.Sprintf("Custom %s tool", def.Type)
+ 	}
+ 
++	// Build tool annotations based on write access
++	// Custom tools (sql, pl-do, pl-func) can all potentially write to the database
++	allowWrites := e.dbClient != nil && e.dbClient.AllowWrites()
++	boolTrue := true
++	boolFalse := false
++	var annotations *mcp.ToolAnnotations
++	if allowWrites {
++		annotations = &mcp.ToolAnnotations{
++			ReadOnlyHint:    &boolFalse,
++			DestructiveHint: &boolTrue,
++		}
++	} else {
++		annotations = &mcp.ToolAnnotations{
++			ReadOnlyHint: &boolTrue,
++		}
++	}
++
+ 	return Tool{
+ 		Definition: mcp.Tool{
+ 			Name:        def.Name,
+ 			Description: description,
+ 			InputSchema: inputSchema,
++			Annotations: annotations,
+ 		},
+ 		Handler: e.createHandler(def),
+ 	}
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..a28d7d7
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,34 @@
++diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
++index fcbfcee..b428d43 100644
++--- a/internal/tools/custom_tool.go
+++++ b/internal/tools/custom_tool.go
++@@ -99,11 +99,29 @@ func (e *CustomToolExecutor) CreateTool(def definitions.ToolDefinition) Tool {
++ 		description = fmt.Sprintf("Custom %s tool", def.Type)
++ 	}
++ 
+++	// Build tool annotations based on write access
+++	// Custom tools (sql, pl-do, pl-func) can all potentially write to the database
+++	allowWrites := e.dbClient != nil && e.dbClient.AllowWrites()
+++	boolTrue := true
+++	boolFalse := false
+++	var annotations *mcp.ToolAnnotations
+++	if allowWrites {
+++		annotations = &mcp.ToolAnnotations{
+++			ReadOnlyHint:    &boolFalse,
+++			DestructiveHint: &boolTrue,
+++		}
+++	} else {
+++		annotations = &mcp.ToolAnnotations{
+++			ReadOnlyHint: &boolTrue,
+++		}
+++	}
+++
++ 	return Tool{
++ 		Definition: mcp.Tool{
++ 			Name:        def.Name,
++ 			Description: description,
++ 			InputSchema: inputSchema,
+++			Annotations: annotations,
++ 		},
++ 		Handler: e.createHandler(def),
++ 	}

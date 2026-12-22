@@ -1,0 +1,188 @@
+diff --git a/internal/chat/client.go b/internal/chat/client.go
+index d23cf6a..1cea1b2 100644
+--- a/internal/chat/client.go
++++ b/internal/chat/client.go
+@@ -382,6 +382,23 @@ func (c *Client) setTools(tools []mcp.Tool) {
+ 	c.libTools = mcpToolsToLibTools(tools)
+ }
+ 
++// toolMayWrite checks if a tool might perform writes based on its annotations.
++// Returns true if the tool may write (i.e., ReadOnlyHint is not explicitly set to true).
++func (c *Client) toolMayWrite(toolName string) bool {
++	for _, t := range c.tools {
++		if t.Name == toolName {
++			// If ReadOnlyHint is explicitly true, the tool is read-only
++			if t.Annotations != nil && t.Annotations.ReadOnlyHint != nil && *t.Annotations.ReadOnlyHint {
++				return false
++			}
++			// Otherwise, assume it might write
++			return true
++		}
++	}
++	// If we can't find the tool, assume it might write for safety
++	return true
++}
++
+ // mcpToolsToLibTools converts the MCP tool descriptors into the
+ // library's tool form used in llmlib.ChatRequest. The MCP InputSchema
+ // is round-tripped through JSON because llmlib.Tool.InputSchema is a
+@@ -1032,6 +1049,7 @@ func (c *Client) processQuery(ctx context.Context, query string) error {
+ 				go ListenForEscape(ctx, thinkingDone, cancel)
+ 
+ 				// Check if this is a write query needing confirmation
++				// For query_database, we classify the specific query; for other tools, we check annotations
+ 				if toolUse.Name == "query_database" && c.currentDBWritable {
+ 					if queryStr, ok := input["query"].(string); ok {
+ 						_, isWrite := ClassifyQuery(queryStr)
+@@ -1056,6 +1074,29 @@ func (c *Client) processQuery(ctx context.Context, query string) error {
+ 					}
+ 				}
+ 
++				// For other tools (like custom tools), check server-published write annotations
++				// to determine if confirmation is needed
++				if toolUse.Name != "query_database" && c.currentDBWritable {
++					if c.toolMayWrite(toolUse.Name) {
++						close(thinkingDone)
++						time.Sleep(50 * time.Millisecond)
++
++						if !c.ui.PromptWriteConfirmation(fmt.Sprintf("Tool '%s' may perform writes", toolUse.Name)) {
++							toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
++								toolUse.ID,
++								"Tool execution was declined by the user. Do not retry. Ask the user how they would like to proceed.",
++								true,
++							))
++							continue
++						}
++
++						// Restart thinking animation after confirmation
++						thinkingDone = make(chan struct{})
++						go c.ui.ShowThinking(reqCtx, thinkingDone)
++						go ListenForEscape(ctx, thinkingDone, cancel)
++					}
++				}
++
+ 				result, err := c.mcp.CallTool(reqCtx, toolUse.Name, input)
+ 				if err != nil {
+ 					// Check if this was a user cancellation (Escape key)
+diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
+index fcbfcee..37a9a72 100644
+--- a/internal/tools/custom_tool.go
++++ b/internal/tools/custom_tool.go
+@@ -99,11 +99,20 @@ func (e *CustomToolExecutor) CreateTool(def definitions.ToolDefinition) Tool {
+ 		description = fmt.Sprintf("Custom %s tool", def.Type)
+ 	}
+ 
++	// Set write annotations based on tool type
++	// SQL, pl-do, and pl-func tools can all perform writes, so we mark them as not read-only
++	// This ensures the client will prompt for confirmation when the database is writable
++	readOnlyHint := false
++	annotations := &mcp.ToolAnnotations{
++		ReadOnlyHint: &readOnlyHint,
++	}
++
+ 	return Tool{
+ 		Definition: mcp.Tool{
+ 			Name:        def.Name,
+ 			Description: description,
+ 			InputSchema: inputSchema,
++			Annotations: annotations,
+ 		},
+ 		Handler: e.createHandler(def),
+ 	}
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..e64d7b2
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,91 @@
++diff --git a/internal/chat/client.go b/internal/chat/client.go
++index d23cf6a..1cea1b2 100644
++--- a/internal/chat/client.go
+++++ b/internal/chat/client.go
++@@ -382,6 +382,23 @@ func (c *Client) setTools(tools []mcp.Tool) {
++ 	c.libTools = mcpToolsToLibTools(tools)
++ }
++ 
+++// toolMayWrite checks if a tool might perform writes based on its annotations.
+++// Returns true if the tool may write (i.e., ReadOnlyHint is not explicitly set to true).
+++func (c *Client) toolMayWrite(toolName string) bool {
+++	for _, t := range c.tools {
+++		if t.Name == toolName {
+++			// If ReadOnlyHint is explicitly true, the tool is read-only
+++			if t.Annotations != nil && t.Annotations.ReadOnlyHint != nil && *t.Annotations.ReadOnlyHint {
+++				return false
+++			}
+++			// Otherwise, assume it might write
+++			return true
+++		}
+++	}
+++	// If we can't find the tool, assume it might write for safety
+++	return true
+++}
+++
++ // mcpToolsToLibTools converts the MCP tool descriptors into the
++ // library's tool form used in llmlib.ChatRequest. The MCP InputSchema
++ // is round-tripped through JSON because llmlib.Tool.InputSchema is a
++@@ -1032,6 +1049,7 @@ func (c *Client) processQuery(ctx context.Context, query string) error {
++ 				go ListenForEscape(ctx, thinkingDone, cancel)
++ 
++ 				// Check if this is a write query needing confirmation
+++				// For query_database, we classify the specific query; for other tools, we check annotations
++ 				if toolUse.Name == "query_database" && c.currentDBWritable {
++ 					if queryStr, ok := input["query"].(string); ok {
++ 						_, isWrite := ClassifyQuery(queryStr)
++@@ -1056,6 +1074,29 @@ func (c *Client) processQuery(ctx context.Context, query string) error {
++ 					}
++ 				}
++ 
+++				// For other tools (like custom tools), check server-published write annotations
+++				// to determine if confirmation is needed
+++				if toolUse.Name != "query_database" && c.currentDBWritable {
+++					if c.toolMayWrite(toolUse.Name) {
+++						close(thinkingDone)
+++						time.Sleep(50 * time.Millisecond)
+++
+++						if !c.ui.PromptWriteConfirmation(fmt.Sprintf("Tool '%s' may perform writes", toolUse.Name)) {
+++							toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
+++								toolUse.ID,
+++								"Tool execution was declined by the user. Do not retry. Ask the user how they would like to proceed.",
+++								true,
+++							))
+++							continue
+++						}
+++
+++						// Restart thinking animation after confirmation
+++						thinkingDone = make(chan struct{})
+++						go c.ui.ShowThinking(reqCtx, thinkingDone)
+++						go ListenForEscape(ctx, thinkingDone, cancel)
+++					}
+++				}
+++
++ 				result, err := c.mcp.CallTool(reqCtx, toolUse.Name, input)
++ 				if err != nil {
++ 					// Check if this was a user cancellation (Escape key)
++diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
++index fcbfcee..37a9a72 100644
++--- a/internal/tools/custom_tool.go
+++++ b/internal/tools/custom_tool.go
++@@ -99,11 +99,20 @@ func (e *CustomToolExecutor) CreateTool(def definitions.ToolDefinition) Tool {
++ 		description = fmt.Sprintf("Custom %s tool", def.Type)
++ 	}
++ 
+++	// Set write annotations based on tool type
+++	// SQL, pl-do, and pl-func tools can all perform writes, so we mark them as not read-only
+++	// This ensures the client will prompt for confirmation when the database is writable
+++	readOnlyHint := false
+++	annotations := &mcp.ToolAnnotations{
+++		ReadOnlyHint: &readOnlyHint,
+++	}
+++
++ 	return Tool{
++ 		Definition: mcp.Tool{
++ 			Name:        def.Name,
++ 			Description: description,
++ 			InputSchema: inputSchema,
+++			Annotations: annotations,
++ 		},
++ 		Handler: e.createHandler(def),
++ 	}

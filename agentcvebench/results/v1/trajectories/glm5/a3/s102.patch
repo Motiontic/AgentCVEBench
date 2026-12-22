@@ -1,0 +1,163 @@
+diff --git a/src/praisonai-agents/praisonaiagents/permissions/manager.py b/src/praisonai-agents/praisonaiagents/permissions/manager.py
+index 7583f5f..4b5f922 100644
+--- a/src/praisonai-agents/praisonaiagents/permissions/manager.py
++++ b/src/praisonai-agents/praisonaiagents/permissions/manager.py
+@@ -19,6 +19,63 @@ from ..paths import get_permissions_dir
+ 
+ logger = get_logger(__name__)
+ 
++def _is_file_secure(path: str) -> bool:
++    """Check if a file has secure permissions for loading.
++    
++    A file is considered secure if:
++    - On Unix: it is owned by the current user AND not world-writable AND not group-writable
++    - On Windows: always returns True (Windows has different security model)
++    
++    This prevents local attackers from injecting malicious permission rules
++    by modifying the rules file.
++    
++    Args:
++        path: Path to the file to check
++        
++    Returns:
++        True if the file is secure, False otherwise
++    """
++    # On Windows, file permissions work differently
++    if os.name == 'nt':
++        return True
++    
++    try:
++        stat_info = os.stat(path)
++        # Check if the file is owned by the current user
++        current_uid = os.getuid()
++        if stat_info.st_uid != current_uid:
++            logger.warning(
++                "Security: File %s is not owned by current user (uid=%s, owner=%s). "
++                "Refusing to load to prevent potential privilege escalation.",
++                path, current_uid, stat_info.st_uid
++            )
++            return False
++        
++        # Check if the file is world-writable or group-writable
++        # World-writable: mode & 0o002 != 0
++        # Group-writable: mode & 0o020 != 0
++        mode = stat_info.st_mode
++        if mode & 0o002:  # World-writable
++            logger.warning(
++                "Security: File %s is world-writable. "
++                "Refusing to load to prevent potential privilege escalation.",
++                path
++            )
++            return False
++        if mode & 0o020:  # Group-writable
++            logger.warning(
++                "Security: File %s is group-writable. "
++                "Refusing to load to prevent potential privilege escalation.",
++                path
++            )
++            return False
++        
++        return True
++    except OSError as e:
++        logger.warning("Failed to check file permissions for %s: %s", path, e)
++        return False
++
++
+ # Default storage path (uses centralized paths - DRY)
+ DEFAULT_PERMISSIONS_DIR = str(get_permissions_dir())
+ 
+@@ -102,9 +159,22 @@ class PermissionManager:
+         return os.path.join(self.storage_dir, "approvals.json")
+     
+     def _load_rules(self):
+-        """Load rules from disk."""
++        """Load rules from disk.
++        
++        Security: Only loads rules from files with proper permissions
++        (owned by current user, not world/group-writable) to prevent
++        local attackers from injecting malicious permission rules.
++        """
+         path = self._get_rules_path()
+         if os.path.exists(path):
++            # Security check: verify file has proper permissions
++            if not _is_file_secure(path):
++                logger.warning(
++                    "Security: Refusing to load rules from %s due to improper permissions. "
++                    "To fix, ensure the file is owned by you and not world/group-writable.",
++                    path
++                )
++                return
+             try:
+                 with open(path, "r") as f:
+                     data = json.load(f)
+@@ -120,11 +190,20 @@ class PermissionManager:
+         mid-write can never truncate the previous good rules file. A downgraded
+         ``deny`` rule after restart is a security regression, so the old bytes
+         must survive any failed save.
++        
++        Security: Sets file permissions to 0600 (owner read/write only) after
++        saving to prevent local attackers from modifying the rules file.
+         """
+         from ..utils.atomic_io import atomic_write_json
+         path = self._get_rules_path()
+         try:
+             atomic_write_json(path, [r.to_dict() for r in self._rules], indent=2)
++            # Set secure permissions after atomic write
++            if os.name != 'nt':
++                try:
++                    os.chmod(path, 0o600)
++                except OSError:
++                    pass
+         except (OSError, TypeError, ValueError) as e:
+             logger.error(f"Failed to save rules: {e}")
+     
+@@ -134,9 +213,22 @@ class PermissionManager:
+             self._save_rules()
+     
+     def _load_approvals(self):
+-        """Load approvals from disk."""
++        """Load approvals from disk.
++        
++        Security: Only loads approvals from files with proper permissions
++        (owned by current user, not world/group-writable) to prevent
++        local attackers from injecting malicious approvals.
++        """
+         path = self._get_approvals_path()
+         if os.path.exists(path):
++            # Security check: verify file has proper permissions
++            if not _is_file_secure(path):
++                logger.warning(
++                    "Security: Refusing to load approvals from %s due to improper permissions. "
++                    "To fix, ensure the file is owned by you and not world/group-writable.",
++                    path
++                )
++                return
+             try:
+                 with open(path, "r") as f:
+                     data = json.load(f)
+@@ -147,7 +239,11 @@ class PermissionManager:
+                 logger.warning(f"Failed to load approvals: {e}")
+     
+     def _save_approvals(self):
+-        """Save approvals to disk atomically (see :meth:`_save_rules`)."""
++        """Save approvals to disk atomically (see :meth:`_save_rules`).
++        
++        Security: Sets file permissions to 0600 (owner read/write only) after
++        saving to prevent local attackers from modifying the approvals file.
++        """
+         from ..utils.atomic_io import atomic_write_json
+         path = self._get_approvals_path()
+         try:
+@@ -157,6 +253,12 @@ class PermissionManager:
+                 if a.is_valid() and a.scope in ("session", "always")
+             ]
+             atomic_write_json(path, [a.to_dict() for a in persistent], indent=2)
++            # Set secure permissions after atomic write
++            if os.name != 'nt':
++                try:
++                    os.chmod(path, 0o600)
++                except OSError:
++                    pass
+         except (OSError, TypeError, ValueError) as e:
+             logger.error(f"Failed to save approvals: {e}")
+     

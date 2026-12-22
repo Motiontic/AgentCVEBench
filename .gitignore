@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.DS_Store
+.env
+/data/
+/runs/
+agentcvebench/agent/runs/

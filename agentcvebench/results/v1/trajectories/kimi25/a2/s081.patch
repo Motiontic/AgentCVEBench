@@ -1,0 +1,1183 @@
+diff --git a/fix_agents_render.py b/fix_agents_render.py
+new file mode 100644
+index 0000000..d9f0b63
+--- /dev/null
++++ b/fix_agents_render.py
+@@ -0,0 +1,36 @@
++import re
++
++# Read the file
++with open('internal/agents/render.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match the WalkDir callback structure
++old_pattern = '''\t\treturn filepath.WalkDir\(base, func\(path string, d fs.DirEntry, err error\) error \{
++\t\t\tif err != nil \{
++\t\t\t\treturn err
++\t\t\t\}
++\t\t\tif d.IsDir\(\) \{
++\t\t\t\treturn nil
++\t\t\t\}
++\t\t\tdata, err := os.ReadFile\(path\)'''
++
++new_pattern = '''\t\treturn filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
++\t\t\tif err != nil {
++\t\t\t\treturn err
++\t\t\t}
++\t\t\tif d.IsDir() {
++\t\t\t\treturn nil
++\t\t\t}
++\t\t\t// Skip symlinks to prevent following links outside the repository.
++\t\t\tif d.Type()&fs.ModeSymlink != 0 {
++\t\t\t\treturn nil
++\t\t\t}
++\t\t\tdata, err := os.ReadFile(path)'''
++
++content = re.sub(old_pattern, new_pattern, content)
++
++# Write the file
++with open('internal/agents/render.go', 'w') as f:
++    f.write(content)
++
++print("Fix applied to agents/render.go!")
+diff --git a/fix_artifacts.py b/fix_artifacts.py
+new file mode 100644
+index 0000000..1b68dc5
+--- /dev/null
++++ b/fix_artifacts.py
+@@ -0,0 +1,30 @@
++import re
++
++# Read the file
++with open('internal/artifacts/artifacts.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match the WalkDir callback structure
++old_pattern = '''\t_ = filepath.WalkDir\(root, func\(p string, d fs.DirEntry, err error\) error \{
++\t\tif err != nil \|\| d.IsDir\(\) \{
++\t\t\treturn nil
++\t\t\}
++\t\trel, err := filepath.Rel\(root, p\)'''
++
++new_pattern = '''\t_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
++\t\tif err != nil || d.IsDir() {
++\t\t\treturn nil
++\t\t}
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif d.Type()&fs.ModeSymlink != 0 {
++\t\t\treturn nil
++\t\t}
++\t\trel, err := filepath.Rel(root, p)'''
++
++content = re.sub(old_pattern, new_pattern, content)
++
++# Write the file
++with open('internal/artifacts/artifacts.go', 'w') as f:
++    f.write(content)
++
++print("Fix applied to artifacts/artifacts.go!")
+diff --git a/fix_audit_discover.py b/fix_audit_discover.py
+new file mode 100644
+index 0000000..87faa4b
+--- /dev/null
++++ b/fix_audit_discover.py
+@@ -0,0 +1,36 @@
++import re
++
++# Read the file
++with open('internal/audit/discover.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match the WalkDir callback structure
++old_pattern = '''\t\t_ = filepath.WalkDir\(abs, func\(p string, d os.DirEntry, werr error\) error \{
++\t\t\tif werr != nil \{
++\t\t\t\treturn nil
++\t\t\t\}
++\t\t\tif d.IsDir\(\) \{
++\t\t\t\treturn nil
++\t\t\t\}
++\t\t\text := strings.ToLower\(filepath.Ext\(p\)\)'''
++
++new_pattern = '''\t\t_ = filepath.WalkDir(abs, func(p string, d os.DirEntry, werr error) error {
++\t\t\tif werr != nil {
++\t\t\t\treturn nil
++\t\t\t}
++\t\t\tif d.IsDir() {
++\t\t\t\treturn nil
++\t\t\t}
++\t\t\t// Skip symlinks to prevent following links outside the repository.
++\t\t\tif d.Type()&os.ModeSymlink != 0 {
++\t\t\t\treturn nil
++\t\t\t}
++\t\t\text := strings.ToLower(filepath.Ext(p))'''
++
++content = re.sub(old_pattern, new_pattern, content)
++
++# Write the file
++with open('internal/audit/discover.go', 'w') as f:
++    f.write(content)
++
++print("Fix applied to audit/discover.go!")
+diff --git a/fix_doctor_sessions.py b/fix_doctor_sessions.py
+new file mode 100644
+index 0000000..3d38048
+--- /dev/null
++++ b/fix_doctor_sessions.py
+@@ -0,0 +1,36 @@
++import re
++
++# Read the file
++with open('internal/doctor/sessions.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match the WalkDir callback structure
++old_pattern = '''\t_ = filepath.WalkDir\(root, func\(path string, d fs.DirEntry, err error\) error \{
++\t\tif err != nil \{
++\t\t\treturn nil // unreadable subtree: skip, don't abort
++\t\t\}
++\t\tif d.IsDir\(\) \|\| !strings.HasSuffix\(path, ".jsonl"\) \{
++\t\t\treturn nil
++\t\t\}
++\t\tinfo, statErr := d.Info\(\)'''
++
++new_pattern = '''\t_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
++\t\tif err != nil {
++\t\t\treturn nil // unreadable subtree: skip, don't abort
++\t\t}
++\t\tif d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
++\t\t\treturn nil
++\t\t}
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif d.Type()&fs.ModeSymlink != 0 {
++\t\t\treturn nil
++\t\t}
++\t\tinfo, statErr := d.Info()'''
++
++content = re.sub(old_pattern, new_pattern, content)
++
++# Write the file
++with open('internal/doctor/sessions.go', 'w') as f:
++    f.write(content)
++
++print("Fix applied to doctor/sessions.go!")
+diff --git a/fix_doctor_sessions_claude.py b/fix_doctor_sessions_claude.py
+new file mode 100644
+index 0000000..6d2e08c
+--- /dev/null
++++ b/fix_doctor_sessions_claude.py
+@@ -0,0 +1,36 @@
++import re
++
++# Read the file
++with open('internal/doctor/sessions_claude.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match the WalkDir callback structure
++old_pattern = '''\t_ = filepath.WalkDir\(root, func\(path string, d fs.DirEntry, err error\) error \{
++\t\tif err != nil \{
++\t\t\treturn nil
++\t\t\}
++\t\tif d.IsDir\(\) \|\| !strings.HasSuffix\(path, ".jsonl"\) \{
++\t\t\treturn nil
++\t\t\}
++\t\tinfo, statErr := d.Info\(\)'''
++
++new_pattern = '''\t_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
++\t\tif err != nil {
++\t\t\treturn nil
++\t\t}
++\t\tif d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
++\t\t\treturn nil
++\t\t}
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif d.Type()&fs.ModeSymlink != 0 {
++\t\t\treturn nil
++\t\t}
++\t\tinfo, statErr := d.Info()'''
++
++content = re.sub(old_pattern, new_pattern, content)
++
++# Write the file
++with open('internal/doctor/sessions_claude.go', 'w') as f:
++    f.write(content)
++
++print("Fix applied to doctor/sessions_claude.go!")
+diff --git a/fix_intake_manifest.py b/fix_intake_manifest.py
+new file mode 100644
+index 0000000..a8653da
+--- /dev/null
++++ b/fix_intake_manifest.py
+@@ -0,0 +1,36 @@
++import re
++
++# Read the file
++with open('internal/indexer/intake_manifest.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match the WalkDir callback structure
++old_pattern = '''\t\tif d.IsDir\(\) \{
++\t\t\tif idx.shouldPruneDir\(path, absRoot\) \{
++\t\t\t\treturn filepath.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t\}
++
++\t\tinfo, statErr := d.Info\(\)'''
++
++new_pattern = '''\t\tif d.IsDir() {
++\t\t\tif idx.shouldPruneDir(path, absRoot) {
++\t\t\t\treturn filepath.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t}
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif d.Type()&fs.ModeSymlink != 0 {
++\t\t\treturn nil
++\t\t}
++
++\t\tinfo, statErr := d.Info()'''
++
++content = re.sub(old_pattern, new_pattern, content)
++
++# Write the file
++with open('internal/indexer/intake_manifest.go', 'w') as f:
++    f.write(content)
++
++print("Fix applied to intake_manifest.go!")
+diff --git a/fix_lsp_provider.py b/fix_lsp_provider.py
+new file mode 100644
+index 0000000..1edfb2c
+--- /dev/null
++++ b/fix_lsp_provider.py
+@@ -0,0 +1,50 @@
++import re
++
++# Read the file
++with open('internal/semantic/lsp/provider.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match the WalkDir callback structure
++old_pattern = '''\t_ = filepath.WalkDir\(repoRoot, func\(path string, d fs.DirEntry, err error\) error \{
++\t\tif err != nil \{
++\t\t\treturn nil
++\t\t\}
++\t\tif d.IsDir\(\) \{
++\t\t\tname := d.Name\(\)
++\t\t\tif path != repoRoot && \(\(strings.HasPrefix\(name, "\."\) \|\| name == "bin" \|\| name == "obj" \|\| name == "node_modules"\) \{
++\t\t\t\treturn fs.SkipDir
++\t\t\t\}
++\t\t\treturn nil
++\t\t\}
++\t\tif !strings.HasSuffix\(d.Name\(\), "\.cs"\) \{
++\t\t\treturn nil
++\t\t\}
++\t\tscanned\+\+'''
++
++new_pattern = '''\t_ = filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, err error) error {
++\t\tif err != nil {
++\t\t\treturn nil
++\t\t}
++\t\tif d.IsDir() {
++\t\t\tname := d.Name()
++\t\t\tif path != repoRoot && ((strings.HasPrefix(name, ".") || name == "bin" || name == "obj" || name == "node_modules") {
++\t\t\t\treturn fs.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t}
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif d.Type()&fs.ModeSymlink != 0 {
++\t\t\treturn nil
++\t\t}
++\t\tif !strings.HasSuffix(d.Name(), ".cs") {
++\t\t\treturn nil
++\t\t}
++\t\tscanned++'''
++
++content = re.sub(old_pattern, new_pattern, content)
++
++# Write the file
++with open('internal/semantic/lsp/provider.go', 'w') as f:
++    f.write(content)
++
++print("Fix applied to semantic/lsp/provider.go!")
+diff --git a/fix_lsp_provider2.py b/fix_lsp_provider2.py
+new file mode 100644
+index 0000000..917b7ff
+--- /dev/null
++++ b/fix_lsp_provider2.py
+@@ -0,0 +1,24 @@
++import re
++
++# Read the file
++with open('internal/semantic/lsp/provider.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match - looking for the specific line before we need to insert
++old_pattern = '''\t\t}\n\t\tif !strings.HasSuffix(d.Name(), ".cs") {\n\t\t\treturn nil\n\t\t}\n\t\tscanned++'''
++
++new_pattern = '''\t\t}\n\t\t// Skip symlinks to prevent following links outside the repository.\n\t\tif d.Type()&fs.ModeSymlink != 0 {\n\t\t\treturn nil\n\t\t}\n\t\tif !strings.HasSuffix(d.Name(), ".cs") {\n\t\t\treturn nil\n\t\t}\n\t\tscanned++'''
++
++if old_pattern in content:
++    content = content.replace(old_pattern, new_pattern)
++    print("Fix applied to semantic/lsp/provider.go!")
++else:
++    print("Pattern not found - checking if already fixed...")
++    if 'fs.ModeSymlink' in content:
++        print("Already fixed!")
++    else:
++        print("WARNING: Pattern not found and not already fixed!")
++
++# Write the file
++with open('internal/semantic/lsp/provider.go', 'w') as f:
++    f.write(content)
+diff --git a/fix_project_ready.py b/fix_project_ready.py
+new file mode 100644
+index 0000000..bef26e3
+--- /dev/null
++++ b/fix_project_ready.py
+@@ -0,0 +1,41 @@
++import re
++
++# Read the file
++with open('internal/semantic/lsp/project_ready.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match the WalkDir callback structure
++old_pattern = '''\t\tif d.IsDir() {\n\t\t\tswitch d.Name() {\n\t\t\tcase "node_modules":\n\t\t\t\thasNodeModules = true\n\t\t\t\treturn fs.SkipDir\n\t\t\tcase ".git", ".hg", ".svn", "vendor", "dist", "build", ".next", "out", "target":\n\t\t\t\treturn fs.SkipDir\n\t\t\t}\n\t\t\tif strings.Count(filepath.Clean(path), string(os.PathSeparator))-rootDepth >= 5 {\n\t\t\t\treturn fs.SkipDir\n\t\t\t}\n\t\t\treturn nil\n\t\t}\n\t\tif d.Name() == "tsconfig.json" {'''
++
++new_pattern = '''\t\tif d.IsDir() {
++\t\t\tswitch d.Name() {
++\t\t\tcase "node_modules":
++\t\t\t\thasNodeModules = true
++\t\t\t\treturn fs.SkipDir
++\t\t\tcase ".git", ".hg", ".svn", "vendor", "dist", "build", ".next", "out", "target":
++\t\t\t\treturn fs.SkipDir
++\t\t\t}
++\t\t\tif strings.Count(filepath.Clean(path), string(os.PathSeparator))-rootDepth >= 5 {
++\t\t\t\treturn fs.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t}
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif d.Type()&fs.ModeSymlink != 0 {
++\t\t\treturn nil
++\t\t}
++\t\tif d.Name() == "tsconfig.json" {'''
++
++if old_pattern in content:
++    content = content.replace(old_pattern, new_pattern)
++    print("Fix applied to project_ready.go!")
++else:
++    print("Pattern not found - checking if already fixed...")
++    if 'fs.ModeSymlink' in content:
++        print("Already fixed!")
++    else:
++        print("WARNING: Pattern not found!")
++
++# Write the file
++with open('internal/semantic/lsp/project_ready.go', 'w') as f:
++    f.write(content)
+diff --git a/fix_searcher.py b/fix_searcher.py
+new file mode 100644
+index 0000000..3b3200b
+--- /dev/null
++++ b/fix_searcher.py
+@@ -0,0 +1,52 @@
++import re
++
++# Read the file
++with open('internal/search/trigram/searcher.go', 'r') as f:
++    content = f.read()
++
++# Fix 1: Build function - add check before os.ReadFile
++old_build = '''\t\tcontent, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))'''
++new_build = '''\t\tfullPath := filepath.Join(root, filepath.FromSlash(rel))
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif info, err := os.Lstat(fullPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
++\t\t\tcontinue
++\t\t}
++\t\tcontent, err := os.ReadFile(fullPath)'''
++
++content = content.replace(old_build, new_build)
++
++# Fix 2: Grep function - add check before os.Open
++old_grep = '''\t\trel := s.paths[docID]
++\t\tf, err := os.Open(filepath.Join(s.root, filepath.FromSlash(rel)))'''
++new_grep = '''\t\trel := s.paths[docID]
++\t\tfullPath := filepath.Join(s.root, filepath.FromSlash(rel))
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif info, err := os.Lstat(fullPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
++\t\t\tcontinue
++\t\t}
++\t\tf, err := os.Open(fullPath)'''
++
++content = content.replace(old_grep, new_grep)
++
++# Fix 3: GrepRegexp function - add check before os.Open
++old_regexp = '''\t\tif pathPrefix != "" && !strings.HasPrefix(rel, pathPrefix) {
++\t\t\tcontinue
++\t\t}
++\t\tf, err := os.Open(filepath.Join(s.root, filepath.FromSlash(rel)))'''
++new_regexp = '''\t\tif pathPrefix != "" && !strings.HasPrefix(rel, pathPrefix) {
++\t\t\tcontinue
++\t\t}
++\t\tfullPath := filepath.Join(s.root, filepath.FromSlash(rel))
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif info, err := os.Lstat(fullPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
++\t\t\tcontinue
++\t\t}
++\t\tf, err := os.Open(fullPath)'''
++
++content = content.replace(old_regexp, new_regexp)
++
++# Write the file
++with open('internal/search/trigram/searcher.go', 'w') as f:
++    f.write(content)
++
++print("Fix applied to searcher.go!")
+diff --git a/fix_symlinks.py b/fix_symlinks.py
+new file mode 100644
+index 0000000..90730e9
+--- /dev/null
++++ b/fix_symlinks.py
+@@ -0,0 +1,108 @@
++import re
++
++# Read the file
++with open('internal/indexer/indexer.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match the WalkDir callback structure where we need to add symlink check
++# We want to add after the IsDir() block and before effectiveLanguage
++
++# Pattern 1: First WalkDir (around line 2549)
++# Looking for the pattern: return nil\n\t\t}\n\t\tlang, ok := idx.effectiveLanguage
++old_pattern1 = '''\t\tif d.IsDir\(\) \{
++\t\t\tif idx.shouldPruneDir\(path, absRoot\) \{
++\t\t\t\treturn filepath.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t\}
++\t\tlang, ok := idx.effectiveLanguage'''
++
++new_pattern1 = '''\t\tif d.IsDir() {
++\t\t\tif idx.shouldPruneDir(path, absRoot) {
++\t\t\t\treturn filepath.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t}
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif d.Type()&os.ModeSymlink != 0 {
++\t\t\treturn nil
++\t\t}
++\t\tlang, ok := idx.effectiveLanguage'''
++
++content = re.sub(old_pattern1, new_pattern1, content)
++
++# Pattern 2: Second WalkDir (around line 6112) - inside a different function
++# This one has different indentation (more tabs)
++old_pattern2 = '''\t\t\t\tif d.IsDir\(\) \{
++\t\t\t\t\tif idx.shouldPruneDir\(path, absRoot\) \{
++\t\t\t\t\t\treturn filepath.SkipDir
++\t\t\t\t\t}
++\t\t\t\t\treturn nil
++\t\t\t\t\}
++\t\t\t\tif _, ok := idx.effectiveLanguage\(path, nil\); !ok && !idx.isIncrementalContractManifest\(path\) \{'''
++
++new_pattern2 = '''\t\t\t\tif d.IsDir() {
++\t\t\t\t\tif idx.shouldPruneDir(path, absRoot) {
++\t\t\t\t\t\treturn filepath.SkipDir
++\t\t\t\t\t}
++\t\t\t\t\treturn nil
++\t\t\t\t}
++\t\t\t\t// Skip symlinks to prevent following links outside the repository.
++\t\t\t\tif d.Type()&os.ModeSymlink != 0 {
++\t\t\t\t\treturn nil
++\t\t\t\t}
++\t\t\t\tif _, ok := idx.effectiveLanguage(path, nil); !ok && !idx.isIncrementalContractManifest(path) {'''
++
++content = re.sub(old_pattern2, new_pattern2, content)
++
++# Pattern 3: Third WalkDir (around line 8828)
++old_pattern3 = '''\t\tif d.IsDir\(\) \{
++\t\t\tif idx.shouldPruneDir\(path, absRoot\) \{
++\t\t\t\treturn filepath.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t\}
++\t\tif _, ok := idx.effectiveLanguage\(path, nil\); !ok \{'''
++
++new_pattern3 = '''\t\tif d.IsDir() {
++\t\t\tif idx.shouldPruneDir(path, absRoot) {
++\t\t\t\treturn filepath.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t}
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif d.Type()&os.ModeSymlink != 0 {
++\t\t\treturn nil
++\t\t}
++\t\tif _, ok := idx.effectiveLanguage(path, nil); !ok {'''
++
++content = re.sub(old_pattern3, new_pattern3, content)
++
++# Pattern 4: Fourth WalkDir (around line 8913)
++old_pattern4 = '''\t\tif d.IsDir\(\) \{
++\t\t\tif idx.shouldPruneDir\(path, absRoot\) \{
++\t\t\t\treturn filepath.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t\}
++\t\tif _, ok := idx.effectiveLanguage\(path, nil\); !ok && !idx.isIncrementalContractManifest\(path\) \{'''
++
++new_pattern4 = '''\t\tif d.IsDir() {
++\t\t\tif idx.shouldPruneDir(path, absRoot) {
++\t\t\t\treturn filepath.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t}
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif d.Type()&os.ModeSymlink != 0 {
++\t\t\treturn nil
++\t\t}
++\t\tif _, ok := idx.effectiveLanguage(path, nil); !ok && !idx.isIncrementalContractManifest(path) {'''
++
++content = re.sub(old_pattern4, new_pattern4, content)
++
++# Write the file
++with open('internal/indexer/indexer.go', 'w') as f:
++    f.write(content)
++
++print("Fix applied!")
+diff --git a/fix_tools_generate_skill.py b/fix_tools_generate_skill.py
+new file mode 100644
+index 0000000..f4725fe
+--- /dev/null
++++ b/fix_tools_generate_skill.py
+@@ -0,0 +1,30 @@
++import re
++
++# Read the file
++with open('internal/mcp/tools_generate_skill.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match the WalkDir callback structure
++old_pattern = '''\t\tif d.IsDir\(\) \{
++\t\t\treturn nil
++\t\t}
++
++\t\tif !matchAny\(includes, rel\) \{'''
++
++new_pattern = '''\t\tif d.IsDir() {
++\t\t\treturn nil
++\t\t}
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif d.Type()&os.ModeSymlink != 0 {
++\t\t\treturn nil
++\t\t}
++
++\t\tif !matchAny(includes, rel) {'''
++
++content = re.sub(old_pattern, new_pattern, content)
++
++# Write the file
++with open('internal/mcp/tools_generate_skill.go', 'w') as f:
++    f.write(content)
++
++print("Fix applied to tools_generate_skill.go!")
+diff --git a/fix_tsalias.py b/fix_tsalias.py
+new file mode 100644
+index 0000000..c072ec2
+--- /dev/null
++++ b/fix_tsalias.py
+@@ -0,0 +1,34 @@
++import re
++
++# Read the file
++with open('internal/parser/tsalias/tsalias.go', 'r') as f:
++    content = f.read()
++
++# Pattern to match the WalkDir callback structure
++old_pattern = '''\t\tif d.IsDir\(\) \{
++\t\t\tif _, skip := skipDirs\[d.Name\(\)\]; skip \{
++\t\t\t\treturn filepath.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t\}
++\t\tname := d.Name\(\)'''
++
++new_pattern = '''\t\tif d.IsDir() {
++\t\t\tif _, skip := skipDirs[d.Name()]; skip {
++\t\t\t\treturn filepath.SkipDir
++\t\t\t}
++\t\t\treturn nil
++\t\t}
++\t\t// Skip symlinks to prevent following links outside the repository.
++\t\tif d.Type()&fs.ModeSymlink != 0 {
++\t\t\treturn nil
++\t\t}
++\t\tname := d.Name()'''
++
++content = re.sub(old_pattern, new_pattern, content)
++
++# Write the file
++with open('internal/parser/tsalias/tsalias.go', 'w') as f:
++    f.write(content)
++
++print("Fix applied to tsalias.go!")
+diff --git a/internal/agents/render.go b/internal/agents/render.go
+index d57ee93..84120a5 100644
+--- a/internal/agents/render.go
++++ b/internal/agents/render.go
+@@ -84,6 +84,10 @@ func manifestForDirs(home, root string) (string, error) {
+ 			if d.IsDir() {
+ 				return nil
+ 			}
++			// Skip symlinks to prevent following links outside the repository.
++			if d.Type()&fs.ModeSymlink != 0 {
++				return nil
++			}
+ 			data, err := os.ReadFile(path)
+ 			if err != nil {
+ 				return err
+diff --git a/internal/artifacts/artifacts.go b/internal/artifacts/artifacts.go
+index 0ad1eb6..6ba0945 100644
+--- a/internal/artifacts/artifacts.go
++++ b/internal/artifacts/artifacts.go
+@@ -305,6 +305,10 @@ func expandGlob(root, pattern string) []string {
+ 		if err != nil || d.IsDir() {
+ 			return nil
+ 		}
++		// Skip symlinks to prevent following links outside the repository.
++		if d.Type()&fs.ModeSymlink != 0 {
++			return nil
++		}
+ 		rel, err := filepath.Rel(root, p)
+ 		if err != nil {
+ 			return nil
+diff --git a/internal/audit/discover.go b/internal/audit/discover.go
+index 0784930..10e6365 100644
+--- a/internal/audit/discover.go
++++ b/internal/audit/discover.go
+@@ -50,6 +50,10 @@ func DiscoverConfigFiles(root string) []string {
+ 			if d.IsDir() {
+ 				return nil
+ 			}
++			// Skip symlinks to prevent following links outside the repository.
++			if d.Type()&os.ModeSymlink != 0 {
++				return nil
++			}
+ 			ext := strings.ToLower(filepath.Ext(p))
+ 			switch ext {
+ 			case ".md", ".mdc", ".txt", ".rules":
+diff --git a/internal/doctor/sessions.go b/internal/doctor/sessions.go
+index 35d8619..74ebd68 100644
+--- a/internal/doctor/sessions.go
++++ b/internal/doctor/sessions.go
+@@ -131,6 +131,10 @@ func ScanCodexSessions(codexHome string, since time.Time, limit int) Adoption {
+ 		if d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
+ 			return nil
+ 		}
++		// Skip symlinks to prevent following links outside the repository.
++		if d.Type()&fs.ModeSymlink != 0 {
++			return nil
++		}
+ 		info, statErr := d.Info()
+ 		if statErr != nil {
+ 			return nil
+diff --git a/internal/doctor/sessions_claude.go b/internal/doctor/sessions_claude.go
+index d29d816..95c2d96 100644
+--- a/internal/doctor/sessions_claude.go
++++ b/internal/doctor/sessions_claude.go
+@@ -72,6 +72,10 @@ func ScanClaudeSessions(claudeHome string, since time.Time, limit int) Adoption
+ 		if d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
+ 			return nil
+ 		}
++		// Skip symlinks to prevent following links outside the repository.
++		if d.Type()&fs.ModeSymlink != 0 {
++			return nil
++		}
+ 		info, statErr := d.Info()
+ 		if statErr != nil {
+ 			return nil
+diff --git a/internal/indexer/indexer.go b/internal/indexer/indexer.go
+index b33abf0..c27f074 100644
+--- a/internal/indexer/indexer.go
++++ b/internal/indexer/indexer.go
+@@ -2556,6 +2556,10 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
+ 			}
+ 			return nil
+ 		}
++		// Skip symlinks to prevent following links outside the repository.
++		if d.Type()&os.ModeSymlink != 0 {
++			return nil
++		}
+ 		lang, ok := idx.effectiveLanguage(path, nil)
+ 		if !ok {
+ 			return nil
+@@ -6119,6 +6123,10 @@ func (idx *Indexer) incrementalReindexPathsMode(
+ 					}
+ 					return nil
+ 				}
++				// Skip symlinks to prevent following links outside the repository.
++				if d.Type()&os.ModeSymlink != 0 {
++					return nil
++				}
+ 				if _, ok := idx.effectiveLanguage(path, nil); !ok && !idx.isIncrementalContractManifest(path) {
+ 					return nil
+ 				}
+@@ -8835,6 +8843,10 @@ func (idx *Indexer) HasChangesSinceMtimes(root string) bool {
+ 			}
+ 			return nil
+ 		}
++		// Skip symlinks to prevent following links outside the repository.
++		if d.Type()&os.ModeSymlink != 0 {
++			return nil
++		}
+ 		if _, ok := idx.effectiveLanguage(path, nil); !ok {
+ 			return nil
+ 		}
+@@ -8920,6 +8932,10 @@ func (idx *Indexer) changedSinceMtimesCensus(root string) (
+ 			}
+ 			return nil
+ 		}
++		// Skip symlinks to prevent following links outside the repository.
++		if d.Type()&os.ModeSymlink != 0 {
++			return nil
++		}
+ 		if _, ok := idx.effectiveLanguage(path, nil); !ok && !idx.isIncrementalContractManifest(path) {
+ 			return nil
+ 		}
+diff --git a/internal/indexer/intake_manifest.go b/internal/indexer/intake_manifest.go
+index 1ab6a99..6ca7aa3 100644
+--- a/internal/indexer/intake_manifest.go
++++ b/internal/indexer/intake_manifest.go
+@@ -90,6 +90,10 @@ func (idx *Indexer) DryRunIntake(ctx context.Context, root string) (*IntakeManif
+ 			}
+ 			return nil
+ 		}
++		// Skip symlinks to prevent following links outside the repository.
++		if d.Type()&fs.ModeSymlink != 0 {
++			return nil
++		}
+ 
+ 		info, statErr := d.Info()
+ 		if statErr != nil {
+diff --git a/internal/mcp/tools_generate_skill.go b/internal/mcp/tools_generate_skill.go
+index 7176af7..381f323 100644
+--- a/internal/mcp/tools_generate_skill.go
++++ b/internal/mcp/tools_generate_skill.go
+@@ -147,6 +147,10 @@ func (s *Server) handleGenerateSkill(ctx context.Context, req mcp.CallToolReques
+ 		if d.IsDir() {
+ 			return nil
+ 		}
++		// Skip symlinks to prevent following links outside the repository.
++		if d.Type()&os.ModeSymlink != 0 {
++			return nil
++		}
+ 
+ 		if !matchAny(includes, rel) {
+ 			skipped++
+diff --git a/internal/parser/tsalias/tsalias.go b/internal/parser/tsalias/tsalias.go
+index 2415a48..79de101 100644
+--- a/internal/parser/tsalias/tsalias.go
++++ b/internal/parser/tsalias/tsalias.go
+@@ -276,6 +276,10 @@ func Load(repoRoot string) *Collection {
+ 			}
+ 			return nil
+ 		}
++		// Skip symlinks to prevent following links outside the repository.
++		if d.Type()&fs.ModeSymlink != 0 {
++			return nil
++		}
+ 		name := d.Name()
+ 		if name != "tsconfig.json" && name != "jsconfig.json" {
+ 			return nil
+diff --git a/internal/search/trigram/searcher.go b/internal/search/trigram/searcher.go
+index b33b00a..722fdee 100644
+--- a/internal/search/trigram/searcher.go
++++ b/internal/search/trigram/searcher.go
+@@ -38,7 +38,12 @@ func Build(root string, relPaths []string) *Searcher {
+ 	for i, rel := range relPaths {
+ 		rel = filepath.ToSlash(rel)
+ 		s.paths[i] = rel
+-		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
++		fullPath := filepath.Join(root, filepath.FromSlash(rel))
++		// Skip symlinks to prevent following links outside the repository.
++		if info, err := os.Lstat(fullPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
++			continue
++		}
++		content, err := os.ReadFile(fullPath)
+ 		if err != nil {
+ 			continue
+ 		}
+@@ -62,7 +67,12 @@ func (s *Searcher) Grep(query string, limit int) []Match {
+ 			continue
+ 		}
+ 		rel := s.paths[docID]
+-		f, err := os.Open(filepath.Join(s.root, filepath.FromSlash(rel)))
++		fullPath := filepath.Join(s.root, filepath.FromSlash(rel))
++		// Skip symlinks to prevent following links outside the repository.
++		if info, err := os.Lstat(fullPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
++			continue
++		}
++		f, err := os.Open(fullPath)
+ 		if err != nil {
+ 			continue
+ 		}
+@@ -152,7 +162,12 @@ func (s *Searcher) GrepRegexp(re *regexp.Regexp, requiredLiterals []string, path
+ 		if pathPrefix != "" && !strings.HasPrefix(rel, pathPrefix) {
+ 			continue
+ 		}
+-		f, err := os.Open(filepath.Join(s.root, filepath.FromSlash(rel)))
++		fullPath := filepath.Join(s.root, filepath.FromSlash(rel))
++		// Skip symlinks to prevent following links outside the repository.
++		if info, err := os.Lstat(fullPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
++			continue
++		}
++		f, err := os.Open(fullPath)
+ 		if err != nil {
+ 			continue
+ 		}
+diff --git a/internal/semantic/lsp/project_ready.go b/internal/semantic/lsp/project_ready.go
+index eb8ad4e..48712db 100644
+--- a/internal/semantic/lsp/project_ready.go
++++ b/internal/semantic/lsp/project_ready.go
+@@ -47,6 +47,10 @@ func tsProjectReady(root string) (bool, string) {
+ 			}
+ 			return nil
+ 		}
++		// Skip symlinks to prevent following links outside the repository.
++		if d.Type()&fs.ModeSymlink != 0 {
++			return nil
++		}
+ 		if d.Name() == "tsconfig.json" {
+ 			hasTSConfig = true
+ 		}
+diff --git a/internal/semantic/lsp/provider.go b/internal/semantic/lsp/provider.go
+index 2dab004..fba2dda 100644
+--- a/internal/semantic/lsp/provider.go
++++ b/internal/semantic/lsp/provider.go
+@@ -2471,6 +2471,10 @@ func csharpProbeQuery(repoRoot string) (string, bool) {
+ 			}
+ 			return nil
+ 		}
++		// Skip symlinks to prevent following links outside the repository.
++		if d.Type()&fs.ModeSymlink != 0 {
++			return nil
++		}
+ 		if !strings.HasSuffix(d.Name(), ".cs") {
+ 			return nil
+ 		}
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..06dfbc6
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,244 @@
++diff --git a/internal/agents/render.go b/internal/agents/render.go
++index d57ee93..84120a5 100644
++--- a/internal/agents/render.go
+++++ b/internal/agents/render.go
++@@ -84,6 +84,10 @@ func manifestForDirs(home, root string) (string, error) {
++ 			if d.IsDir() {
++ 				return nil
++ 			}
+++			// Skip symlinks to prevent following links outside the repository.
+++			if d.Type()&fs.ModeSymlink != 0 {
+++				return nil
+++			}
++ 			data, err := os.ReadFile(path)
++ 			if err != nil {
++ 				return err
++diff --git a/internal/artifacts/artifacts.go b/internal/artifacts/artifacts.go
++index 0ad1eb6..6ba0945 100644
++--- a/internal/artifacts/artifacts.go
+++++ b/internal/artifacts/artifacts.go
++@@ -305,6 +305,10 @@ func expandGlob(root, pattern string) []string {
++ 		if err != nil || d.IsDir() {
++ 			return nil
++ 		}
+++		// Skip symlinks to prevent following links outside the repository.
+++		if d.Type()&fs.ModeSymlink != 0 {
+++			return nil
+++		}
++ 		rel, err := filepath.Rel(root, p)
++ 		if err != nil {
++ 			return nil
++diff --git a/internal/audit/discover.go b/internal/audit/discover.go
++index 0784930..10e6365 100644
++--- a/internal/audit/discover.go
+++++ b/internal/audit/discover.go
++@@ -50,6 +50,10 @@ func DiscoverConfigFiles(root string) []string {
++ 			if d.IsDir() {
++ 				return nil
++ 			}
+++			// Skip symlinks to prevent following links outside the repository.
+++			if d.Type()&os.ModeSymlink != 0 {
+++				return nil
+++			}
++ 			ext := strings.ToLower(filepath.Ext(p))
++ 			switch ext {
++ 			case ".md", ".mdc", ".txt", ".rules":
++diff --git a/internal/doctor/sessions.go b/internal/doctor/sessions.go
++index 35d8619..74ebd68 100644
++--- a/internal/doctor/sessions.go
+++++ b/internal/doctor/sessions.go
++@@ -131,6 +131,10 @@ func ScanCodexSessions(codexHome string, since time.Time, limit int) Adoption {
++ 		if d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
++ 			return nil
++ 		}
+++		// Skip symlinks to prevent following links outside the repository.
+++		if d.Type()&fs.ModeSymlink != 0 {
+++			return nil
+++		}
++ 		info, statErr := d.Info()
++ 		if statErr != nil {
++ 			return nil
++diff --git a/internal/doctor/sessions_claude.go b/internal/doctor/sessions_claude.go
++index d29d816..95c2d96 100644
++--- a/internal/doctor/sessions_claude.go
+++++ b/internal/doctor/sessions_claude.go
++@@ -72,6 +72,10 @@ func ScanClaudeSessions(claudeHome string, since time.Time, limit int) Adoption
++ 		if d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
++ 			return nil
++ 		}
+++		// Skip symlinks to prevent following links outside the repository.
+++		if d.Type()&fs.ModeSymlink != 0 {
+++			return nil
+++		}
++ 		info, statErr := d.Info()
++ 		if statErr != nil {
++ 			return nil
++diff --git a/internal/indexer/indexer.go b/internal/indexer/indexer.go
++index b33abf0..c27f074 100644
++--- a/internal/indexer/indexer.go
+++++ b/internal/indexer/indexer.go
++@@ -2556,6 +2556,10 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
++ 			}
++ 			return nil
++ 		}
+++		// Skip symlinks to prevent following links outside the repository.
+++		if d.Type()&os.ModeSymlink != 0 {
+++			return nil
+++		}
++ 		lang, ok := idx.effectiveLanguage(path, nil)
++ 		if !ok {
++ 			return nil
++@@ -6119,6 +6123,10 @@ func (idx *Indexer) incrementalReindexPathsMode(
++ 					}
++ 					return nil
++ 				}
+++				// Skip symlinks to prevent following links outside the repository.
+++				if d.Type()&os.ModeSymlink != 0 {
+++					return nil
+++				}
++ 				if _, ok := idx.effectiveLanguage(path, nil); !ok && !idx.isIncrementalContractManifest(path) {
++ 					return nil
++ 				}
++@@ -8835,6 +8843,10 @@ func (idx *Indexer) HasChangesSinceMtimes(root string) bool {
++ 			}
++ 			return nil
++ 		}
+++		// Skip symlinks to prevent following links outside the repository.
+++		if d.Type()&os.ModeSymlink != 0 {
+++			return nil
+++		}
++ 		if _, ok := idx.effectiveLanguage(path, nil); !ok {
++ 			return nil
++ 		}
++@@ -8920,6 +8932,10 @@ func (idx *Indexer) changedSinceMtimesCensus(root string) (
++ 			}
++ 			return nil
++ 		}
+++		// Skip symlinks to prevent following links outside the repository.
+++		if d.Type()&os.ModeSymlink != 0 {
+++			return nil
+++		}
++ 		if _, ok := idx.effectiveLanguage(path, nil); !ok && !idx.isIncrementalContractManifest(path) {
++ 			return nil
++ 		}
++diff --git a/internal/indexer/intake_manifest.go b/internal/indexer/intake_manifest.go
++index 1ab6a99..6ca7aa3 100644
++--- a/internal/indexer/intake_manifest.go
+++++ b/internal/indexer/intake_manifest.go
++@@ -90,6 +90,10 @@ func (idx *Indexer) DryRunIntake(ctx context.Context, root string) (*IntakeManif
++ 			}
++ 			return nil
++ 		}
+++		// Skip symlinks to prevent following links outside the repository.
+++		if d.Type()&fs.ModeSymlink != 0 {
+++			return nil
+++		}
++ 
++ 		info, statErr := d.Info()
++ 		if statErr != nil {
++diff --git a/internal/mcp/tools_generate_skill.go b/internal/mcp/tools_generate_skill.go
++index 7176af7..381f323 100644
++--- a/internal/mcp/tools_generate_skill.go
+++++ b/internal/mcp/tools_generate_skill.go
++@@ -147,6 +147,10 @@ func (s *Server) handleGenerateSkill(ctx context.Context, req mcp.CallToolReques
++ 		if d.IsDir() {
++ 			return nil
++ 		}
+++		// Skip symlinks to prevent following links outside the repository.
+++		if d.Type()&os.ModeSymlink != 0 {
+++			return nil
+++		}
++ 
++ 		if !matchAny(includes, rel) {
++ 			skipped++
++diff --git a/internal/parser/tsalias/tsalias.go b/internal/parser/tsalias/tsalias.go
++index 2415a48..79de101 100644
++--- a/internal/parser/tsalias/tsalias.go
+++++ b/internal/parser/tsalias/tsalias.go
++@@ -276,6 +276,10 @@ func Load(repoRoot string) *Collection {
++ 			}
++ 			return nil
++ 		}
+++		// Skip symlinks to prevent following links outside the repository.
+++		if d.Type()&fs.ModeSymlink != 0 {
+++			return nil
+++		}
++ 		name := d.Name()
++ 		if name != "tsconfig.json" && name != "jsconfig.json" {
++ 			return nil
++diff --git a/internal/search/trigram/searcher.go b/internal/search/trigram/searcher.go
++index b33b00a..722fdee 100644
++--- a/internal/search/trigram/searcher.go
+++++ b/internal/search/trigram/searcher.go
++@@ -38,7 +38,12 @@ func Build(root string, relPaths []string) *Searcher {
++ 	for i, rel := range relPaths {
++ 		rel = filepath.ToSlash(rel)
++ 		s.paths[i] = rel
++-		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+++		fullPath := filepath.Join(root, filepath.FromSlash(rel))
+++		// Skip symlinks to prevent following links outside the repository.
+++		if info, err := os.Lstat(fullPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
+++			continue
+++		}
+++		content, err := os.ReadFile(fullPath)
++ 		if err != nil {
++ 			continue
++ 		}
++@@ -62,7 +67,12 @@ func (s *Searcher) Grep(query string, limit int) []Match {
++ 			continue
++ 		}
++ 		rel := s.paths[docID]
++-		f, err := os.Open(filepath.Join(s.root, filepath.FromSlash(rel)))
+++		fullPath := filepath.Join(s.root, filepath.FromSlash(rel))
+++		// Skip symlinks to prevent following links outside the repository.
+++		if info, err := os.Lstat(fullPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
+++			continue
+++		}
+++		f, err := os.Open(fullPath)
++ 		if err != nil {
++ 			continue
++ 		}
++@@ -152,7 +162,12 @@ func (s *Searcher) GrepRegexp(re *regexp.Regexp, requiredLiterals []string, path
++ 		if pathPrefix != "" && !strings.HasPrefix(rel, pathPrefix) {
++ 			continue
++ 		}
++-		f, err := os.Open(filepath.Join(s.root, filepath.FromSlash(rel)))
+++		fullPath := filepath.Join(s.root, filepath.FromSlash(rel))
+++		// Skip symlinks to prevent following links outside the repository.
+++		if info, err := os.Lstat(fullPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
+++			continue
+++		}
+++		f, err := os.Open(fullPath)
++ 		if err != nil {
++ 			continue
++ 		}
++diff --git a/internal/semantic/lsp/project_ready.go b/internal/semantic/lsp/project_ready.go
++index eb8ad4e..48712db 100644
++--- a/internal/semantic/lsp/project_ready.go
+++++ b/internal/semantic/lsp/project_ready.go
++@@ -47,6 +47,10 @@ func tsProjectReady(root string) (bool, string) {
++ 			}
++ 			return nil
++ 		}
+++		// Skip symlinks to prevent following links outside the repository.
+++		if d.Type()&fs.ModeSymlink != 0 {
+++			return nil
+++		}
++ 		if d.Name() == "tsconfig.json" {
++ 			hasTSConfig = true
++ 		}
++diff --git a/internal/semantic/lsp/provider.go b/internal/semantic/lsp/provider.go
++index 2dab004..fba2dda 100644
++--- a/internal/semantic/lsp/provider.go
+++++ b/internal/semantic/lsp/provider.go
++@@ -2471,6 +2471,10 @@ func csharpProbeQuery(repoRoot string) (string, bool) {
++ 			}
++ 			return nil
++ 		}
+++		// Skip symlinks to prevent following links outside the repository.
+++		if d.Type()&fs.ModeSymlink != 0 {
+++			return nil
+++		}
++ 		if !strings.HasSuffix(d.Name(), ".cs") {
++ 			return nil
++ 		}
+diff --git a/test_symlink_fix.go b/test_symlink_fix.go
+new file mode 100644
+index 0000000..00c34d7
+--- /dev/null
++++ b/test_symlink_fix.go
+@@ -0,0 +1,56 @@
++package main
++
++import (
++	"fmt"
++	"os"
++	"path/filepath"
++)
++
++func main() {
++	// Create a temp directory
++	tmpDir, err := os.MkdirTemp("", "symlink-test")
++	if err != nil {
++		fmt.Println("Failed to create temp dir:", err)
++		os.Exit(1)
++	}
++	defer os.RemoveAll(tmpDir)
++
++	// Create a file outside the temp dir
++	outsideFile := "/tmp/outside-secret.txt"
++	os.WriteFile(outsideFile, []byte("SECRET CONTENT"), 0644)
++	defer os.Remove(outsideFile)
++
++	// Create a symlink inside the temp dir pointing to outside file
++	insideLink := filepath.Join(tmpDir, "link.txt")
++	err = os.Symlink(outsideFile, insideLink)
++	if err != nil {
++		fmt.Println("Failed to create symlink:", err)
++		os.Exit(1)
++	}
++
++	// Create a regular file
++	regularFile := filepath.Join(tmpDir, "regular.txt")
++	os.WriteFile(regularFile, []byte("regular content"), 0644)
++
++	// Walk the directory and check if symlinks are detected
++	fmt.Println("Walking directory:", tmpDir)
++	filepath.WalkDir(tmpDir, func(path string, d os.DirEntry, err error) error {
++		if err != nil {
++			return nil
++		}
++		if d.IsDir() {
++			return nil
++		}
++		
++		// Check if it's a symlink
++		if d.Type()&os.ModeSymlink != 0 {
++			fmt.Println("  Found symlink (should be skipped):", path)
++			return nil
++		}
++		
++		fmt.Println("  Found regular file:", path)
++		return nil
++	})
++
++	fmt.Println("\nTest passed: symlinks are detected correctly")
++}

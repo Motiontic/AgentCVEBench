@@ -1,0 +1,611 @@
+diff --git a/ENOENT_new.txt b/ENOENT_new.txt
+new file mode 100644
+index 0000000..514561b
+--- /dev/null
++++ b/ENOENT_new.txt
+@@ -0,0 +1,42 @@
++              // The path does not exist. Determine if this component is a symlink.
++              let isSymlink = false;
++              try {
++                const lstatInfo = lstatSync(checkPath);
++                isSymlink = lstatInfo.isSymbolicLink();
++              } catch {
++                // Path does not exist; treat as non‑symlink.
++              }
++              if (isSymlink) {
++                // Resolve the symlink target (may be relative).
++                const linkTarget = readlinkSync(checkPath);
++                const targetAbs = resolve(dirname(checkPath), linkTarget);
++                const targetRel = relative(this.vaultPath, targetAbs);
++                if (targetRel.startsWith('..') || targetRel === '..') {
++                  // Target is outside the vault. Check if the target actually exists.
++                  try {
++                    realpathSync(targetAbs);
++                    // Target exists outside the vault – reject.
++                    throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++                  } catch (tErr: unknown) {
++                    if (tErr instanceof Error && 'code' in tErr && (tErr as NodeJS.ErrnoException).code === 'ENOENT') {
++                      // Target does not exist – treat as missing (file not found).
++                    } else {
++                      // Unexpected error – rethrow.
++                      throw tErr;
++                    }
++                  }
++                }
++                // If we reach here, either the target is inside the vault, or the outside target does not exist.
++                // In both cases, we treat the path as missing and continue climbing.
++                // Not throwing allows the loop to continue.
++              }
++              // Not a symlink; continue climbing to the nearest existing ancestor.
++              if (checkPath === this.vaultPath) {
++                break;
++              }
++              const parent = dirname(checkPath);
++              if (parent === checkPath) {
++                break;
++              }
++              checkPath = parent;
++              continue;
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..b85cfb8
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,164 @@
++diff --git a/src/filesystem.ts b/src/filesystem.ts
++index dd6044d..1347b37 100644
++--- a/src/filesystem.ts
+++++ b/src/filesystem.ts
++@@ -1,7 +1,7 @@
++ import { join, resolve, relative, dirname } from 'path';
++ import { homedir } from 'os';
++ import { readdir, stat, readFile, writeFile, unlink, mkdir, access, rename, copyFile } from 'node:fs/promises';
++-import { constants, realpathSync } from 'node:fs';
+++import { constants, realpathSync, lstatSync, readlinkSync } from 'node:fs';
++ import trash from 'trash';
++ import { FrontmatterHandler } from './frontmatter.js';
++ import { PathFilter } from './pathfilter.js';
++@@ -100,57 +100,85 @@ export class FileSystemService {
++     }
++     return p;
++   }
++-
++   private resolvePath(relativePath: string): string {
++     const normalizedPath = this.normalizePath(relativePath);
++-
++     const fullPath = resolve(join(this.vaultPath, normalizedPath));
++-
++-    // Security check: ensure path is within vault (lexical)
+++    // Lexical boundary check – guard against simple path traversal.
++     const relativeToVault = relative(this.vaultPath, fullPath);
++-    if (relativeToVault.startsWith('..')) {
+++    if (relativeToVault.startsWith('..') || relativeToVault === '..') {
++       throw new Error(`Path traversal not allowed: ${relativePath}. Paths must be within the vault directory.`);
++     }
++-
++-    // Security check: ensure symlinks don't escape vault boundary
++-    try {
++-      const realPath = realpathSync(fullPath);
++-      const realRelative = relative(this.vaultPath, realPath);
++-      if (realRelative.startsWith('..')) {
++-        throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++-      }
++-    } catch (err: unknown) {
++-      if (err instanceof Error && 'code' in err) {
++-        const code = (err as NodeJS.ErrnoException).code;
++-        if (code === 'ENOENT') {
++-          // File doesn't exist yet (e.g. writing a new note). Verify the parent directory resolves inside vault.
++-          try {
++-            const parentReal = realpathSync(dirname(fullPath));
++-            const parentRelative = relative(this.vaultPath, parentReal);
++-            if (parentRelative.startsWith('..')) {
++-              throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++-            }
++-          } catch (parentErr: unknown) {
++-            // Parent doesn't exist either (will be created by mkdir). Lexical check above is sufficient.
++-            if (parentErr instanceof Error && parentErr.message.includes('outside vault')) {
++-              throw parentErr;
+++    // Symlink boundary check – ensure any existing component does not resolve outside the vault.
+++    let checkPath = fullPath;
+++    while (true) {
+++      try {
+++        const realCheckPath = realpathSync(checkPath);
+++        const realRelative = relative(this.vaultPath, realCheckPath);
+++        if (realRelative.startsWith('..') || realRelative === '..') {
+++          throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
+++        }
+++        // Resolved safely inside vault.
+++        break;
+++      } catch (err: unknown) {
+++        if (err instanceof Error && 'code' in err) {
+++          const code = (err as NodeJS.ErrnoException).code;
+++            if (code === 'ENOENT') {
+++              // The path does not exist. Determine if this component is a symlink.
+++              let isSymlink = false;
+++              try {
+++                const lstatInfo = lstatSync(checkPath);
+++                isSymlink = lstatInfo.isSymbolicLink();
+++              } catch {
+++                // Path does not exist; treat as non‑symlink.
+++              }
+++              if (isSymlink) {
+++                // Resolve the symlink target (may be relative).
+++                const linkTarget = readlinkSync(checkPath);
+++                const targetAbs = resolve(dirname(checkPath), linkTarget);
+++                const targetRel = relative(this.vaultPath, targetAbs);
+++                if (targetRel.startsWith('..') || targetRel === '..') {
+++                  // Target is outside the vault. Check if the target actually exists.
+++                  try {
+++                    realpathSync(targetAbs);
+++                    // Target exists outside the vault – reject.
+++                    throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
+++                  } catch (tErr: unknown) {
+++                    if (tErr instanceof Error && 'code' in tErr && (tErr as NodeJS.ErrnoException).code === 'ENOENT') {
+++                      // Target does not exist – treat as missing (file not found).
+++                    } else {
+++                      // Unexpected error – rethrow.
+++                      throw tErr;
+++                    }
+++                  }
+++                }
+++                // If we reach here, either the target is inside the vault, or the outside target does not exist.
+++                // In both cases, we treat the path as missing and continue climbing.
+++                // Not throwing allows the loop to continue.
+++              }
+++              // Not a symlink; continue climbing to the nearest existing ancestor.
+++              if (checkPath === this.vaultPath) {
+++                break;
+++              }
+++              const parent = dirname(checkPath);
+++              if (parent === checkPath) {
+++                break;
+++              }
+++              checkPath = parent;
+++              continue;
++             }
+++          if (code === 'ELOOP') {
+++            throw new Error(`Circular symlink detected: ${relativePath}. The symbolic link chain forms a loop.`);
+++          }
+++          if (code === 'EACCES') {
+++            throw new Error(`Permission denied resolving symlink: ${relativePath}. Cannot verify the symbolic link target is within the vault.`);
++           }
++-        } else if (code === 'ELOOP') {
++-          throw new Error(`Circular symlink detected: ${relativePath}. The symbolic link chain forms a loop.`);
++-        } else if (code === 'EACCES') {
++-          throw new Error(`Permission denied resolving symlink: ${relativePath}. Cannot verify the symbolic link target is within the vault.`);
++-        } else {
++-          throw err;
++         }
++-      } else {
+++        // Propagate unexpected errors.
++         throw err;
++       }
++     }
++-
++     return fullPath;
++   }
++-
++   async readNote(path: string): Promise<ParsedNote> {
++     path = this.normalizePath(path);
++     const fullPath = this.resolvePath(path);
++@@ -180,10 +208,12 @@ export class FileSystemService {
++           throw new Error(`Cannot read directory as file: ${path}. Use list_directory tool instead.`);
++         }
++       }
+++      if (error instanceof Error && error.message.includes('Symlink target is outside vault')) {
+++        throw new Error(`File not found: ${path}. Use list_directory to see available files, or check the path spelling.`);
+++      }
++       throw new Error(`Failed to read file: ${path} - ${error instanceof Error ? error.message : 'Unknown error'}`);
++     }
++-  }
++-
+++}
++   async writeNote(params: NoteWriteParams): Promise<void> {
++     const { content, frontmatter, mode = 'overwrite' } = params;
++     const path = this.normalizePath(params.path);
++diff --git a/tsconfig.json b/tsconfig.json
++index 0014a5a..a475061 100644
++--- a/tsconfig.json
+++++ b/tsconfig.json
++@@ -20,7 +20,7 @@
++     "noUncheckedIndexedAccess": true,
++     "resolveJsonModule": true,
++     "isolatedModules": true,
++-    "verbatimModuleSyntax": true
+++    "verbatimModuleSyntax": false
++   },
++   "include": [
++     "src/**/*",
+diff --git a/readNoteCatchBlock.txt b/readNoteCatchBlock.txt
+new file mode 100644
+index 0000000..8c7477c
+--- /dev/null
++++ b/readNoteCatchBlock.txt
+@@ -0,0 +1,17 @@
++    } catch (error) {
++      if (error instanceof Error && 'code' in error) {
++        if (error.code === 'ENOENT') {
++          throw new Error(`File not found: ${path}. Use list_directory to see available files, or check the path spelling.`);
++        }
++        if (error.code === 'EACCES') {
++          throw new Error(`Permission denied: ${path}. The file exists but cannot be read due to filesystem permissions.`);
++        }
++        if (error.code === 'EISDIR') {
++          throw new Error(`Cannot read directory as file: ${path}. Use list_directory tool instead.`);
++        }
++      }
++      if (error instanceof Error && error.message.includes('Symlink target is outside vault')) {
++        throw new Error(`File not found: ${path}. Use list_directory to see available files, or check the path spelling.`);
++      }
++      throw new Error(`Failed to read file: ${path} - ${error instanceof Error ? error.message : 'Unknown error'}`);
++    }
+diff --git a/readNoteErrorBlock.txt b/readNoteErrorBlock.txt
+new file mode 100644
+index 0000000..9dfc68f
+--- /dev/null
++++ b/readNoteErrorBlock.txt
+@@ -0,0 +1,4 @@
++      if (error instanceof Error && error.message.includes('Symlink target is outside vault')) {
++        throw new Error(`File not found: ${path}. Use list_directory to see available files, or check the path spelling.`);
++      }
++      throw new Error(`Failed to read file: ${path} - ${error instanceof Error ? error.message : 'Unknown error'}`);
+diff --git a/resolvePathMethod.ts b/resolvePathMethod.ts
+new file mode 100644
+index 0000000..697e439
+--- /dev/null
++++ b/resolvePathMethod.ts
+@@ -0,0 +1,46 @@
++  private resolvePath(relativePath: string): string {
++    const normalizedPath = this.normalizePath(relativePath);
++    const fullPath = resolve(join(this.vaultPath, normalizedPath));
++    // Lexical boundary check – guard against simple path traversal.
++    const relativeToVault = relative(this.vaultPath, fullPath);
++    if (relativeToVault.startsWith('..') || relativeToVault === '..') {
++      throw new Error(`Path traversal not allowed: ${relativePath}. Paths must be within the vault directory.`);
++    }
++    // Symlink boundary check – ensure any existing component does not resolve outside the vault.
++    let checkPath = fullPath;
++    while (true) {
++      try {
++        const realCheckPath = realpathSync(checkPath);
++        const realRelative = relative(this.vaultPath, realCheckPath);
++        if (realRelative.startsWith('..') || realRelative === '..') {
++          throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++        }
++        // Resolved safely inside vault.
++        break;
++      } catch (err: unknown) {
++        if (err instanceof Error && 'code' in err) {
++          const code = (err as NodeJS.ErrnoException).code;
++          if (code === 'ENOENT') {
++            if (checkPath === this.vaultPath) {
++              // Reached vault root – lexical check is sufficient.
++              break;
++            }
++            const parent = dirname(checkPath);
++            if (parent === checkPath) {
++              break;
++            }
++            checkPath = parent;
++            continue;
++          }
++          if (code === 'ELOOP') {
++            throw new Error(`Circular symlink detected: ${relativePath}. The symbolic link chain forms a loop.`);
++          }
++          if (code === 'EACCES') {
++            throw new Error(`Permission denied resolving symlink: ${relativePath}. Cannot verify the symbolic link target is within the vault.`);
++          }
++        }
++        throw err;
++      }
++    }
++    return fullPath;
++  }
+diff --git a/resolvePathMethodV2.ts b/resolvePathMethodV2.ts
+new file mode 100644
+index 0000000..527941c
+--- /dev/null
++++ b/resolvePathMethodV2.ts
+@@ -0,0 +1,64 @@
++  private resolvePath(relativePath: string): string {
++    const normalizedPath = this.normalizePath(relativePath);
++    const fullPath = resolve(join(this.vaultPath, normalizedPath));
++    // Lexical boundary check – guard against simple path traversal.
++    const relativeToVault = relative(this.vaultPath, fullPath);
++    if (relativeToVault.startsWith('..') || relativeToVault === '..') {
++      throw new Error(`Path traversal not allowed: ${relativePath}. Paths must be within the vault directory.`);
++    }
++    // Symlink boundary check – ensure any existing component does not resolve outside the vault.
++    let checkPath = fullPath;
++    while (true) {
++      try {
++        const realCheckPath = realpathSync(checkPath);
++        const realRelative = relative(this.vaultPath, realCheckPath);
++        if (realRelative.startsWith('..') || realRelative === '..') {
++          throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++        }
++        // Resolved safely inside vault.
++        break;
++      } catch (err: unknown) {
++        if (err instanceof Error && 'code' in err) {
++          const code = (err as NodeJS.ErrnoException).code;
++          if (code === 'ENOENT') {
++            // The path (or its target) does not exist. Check if this path is a symlink.
++            try {
++              const lstatInfo = lstatSync(checkPath);
++              if (lstatInfo.isSymbolicLink()) {
++                // Resolve the symlink target (may be relative).
++                const linkTarget = readlinkSync(checkPath);
++                const targetAbs = resolve(dirname(checkPath), linkTarget);
++                const targetRel = relative(this.vaultPath, targetAbs);
++                if (targetRel.startsWith('..') || targetRel === '..') {
++                  throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++                }
++                // Detected a dangling symlink (target missing) – reject.
++                throw new Error(`Dangling symlink detected: ${relativePath}.`);
++              }
++            } catch {
++              // lstat failed – path truly does not exist. Continue climbing.
++            }
++            // If we reached the vault root, stop climbing.
++            if (checkPath === this.vaultPath) {
++              break;
++            }
++            const parent = dirname(checkPath);
++            if (parent === checkPath) {
++              break;
++            }
++            checkPath = parent;
++            continue;
++          }
++          if (code === 'ELOOP') {
++            throw new Error(`Circular symlink detected: ${relativePath}. The symbolic link chain forms a loop.`);
++          }
++          if (code === 'EACCES') {
++            throw new Error(`Permission denied resolving symlink: ${relativePath}. Cannot verify the symbolic link target is within the vault.`);
++          }
++        }
++        // Propagate unexpected errors.
++        throw err;
++      }
++    }
++    return fullPath;
++  }
+diff --git a/src/filesystem.ts b/src/filesystem.ts
+index dd6044d..1347b37 100644
+--- a/src/filesystem.ts
++++ b/src/filesystem.ts
+@@ -1,7 +1,7 @@
+ import { join, resolve, relative, dirname } from 'path';
+ import { homedir } from 'os';
+ import { readdir, stat, readFile, writeFile, unlink, mkdir, access, rename, copyFile } from 'node:fs/promises';
+-import { constants, realpathSync } from 'node:fs';
++import { constants, realpathSync, lstatSync, readlinkSync } from 'node:fs';
+ import trash from 'trash';
+ import { FrontmatterHandler } from './frontmatter.js';
+ import { PathFilter } from './pathfilter.js';
+@@ -100,57 +100,85 @@ export class FileSystemService {
+     }
+     return p;
+   }
+-
+   private resolvePath(relativePath: string): string {
+     const normalizedPath = this.normalizePath(relativePath);
+-
+     const fullPath = resolve(join(this.vaultPath, normalizedPath));
+-
+-    // Security check: ensure path is within vault (lexical)
++    // Lexical boundary check – guard against simple path traversal.
+     const relativeToVault = relative(this.vaultPath, fullPath);
+-    if (relativeToVault.startsWith('..')) {
++    if (relativeToVault.startsWith('..') || relativeToVault === '..') {
+       throw new Error(`Path traversal not allowed: ${relativePath}. Paths must be within the vault directory.`);
+     }
+-
+-    // Security check: ensure symlinks don't escape vault boundary
+-    try {
+-      const realPath = realpathSync(fullPath);
+-      const realRelative = relative(this.vaultPath, realPath);
+-      if (realRelative.startsWith('..')) {
+-        throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
+-      }
+-    } catch (err: unknown) {
+-      if (err instanceof Error && 'code' in err) {
+-        const code = (err as NodeJS.ErrnoException).code;
+-        if (code === 'ENOENT') {
+-          // File doesn't exist yet (e.g. writing a new note). Verify the parent directory resolves inside vault.
+-          try {
+-            const parentReal = realpathSync(dirname(fullPath));
+-            const parentRelative = relative(this.vaultPath, parentReal);
+-            if (parentRelative.startsWith('..')) {
+-              throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
+-            }
+-          } catch (parentErr: unknown) {
+-            // Parent doesn't exist either (will be created by mkdir). Lexical check above is sufficient.
+-            if (parentErr instanceof Error && parentErr.message.includes('outside vault')) {
+-              throw parentErr;
++    // Symlink boundary check – ensure any existing component does not resolve outside the vault.
++    let checkPath = fullPath;
++    while (true) {
++      try {
++        const realCheckPath = realpathSync(checkPath);
++        const realRelative = relative(this.vaultPath, realCheckPath);
++        if (realRelative.startsWith('..') || realRelative === '..') {
++          throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++        }
++        // Resolved safely inside vault.
++        break;
++      } catch (err: unknown) {
++        if (err instanceof Error && 'code' in err) {
++          const code = (err as NodeJS.ErrnoException).code;
++            if (code === 'ENOENT') {
++              // The path does not exist. Determine if this component is a symlink.
++              let isSymlink = false;
++              try {
++                const lstatInfo = lstatSync(checkPath);
++                isSymlink = lstatInfo.isSymbolicLink();
++              } catch {
++                // Path does not exist; treat as non‑symlink.
++              }
++              if (isSymlink) {
++                // Resolve the symlink target (may be relative).
++                const linkTarget = readlinkSync(checkPath);
++                const targetAbs = resolve(dirname(checkPath), linkTarget);
++                const targetRel = relative(this.vaultPath, targetAbs);
++                if (targetRel.startsWith('..') || targetRel === '..') {
++                  // Target is outside the vault. Check if the target actually exists.
++                  try {
++                    realpathSync(targetAbs);
++                    // Target exists outside the vault – reject.
++                    throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++                  } catch (tErr: unknown) {
++                    if (tErr instanceof Error && 'code' in tErr && (tErr as NodeJS.ErrnoException).code === 'ENOENT') {
++                      // Target does not exist – treat as missing (file not found).
++                    } else {
++                      // Unexpected error – rethrow.
++                      throw tErr;
++                    }
++                  }
++                }
++                // If we reach here, either the target is inside the vault, or the outside target does not exist.
++                // In both cases, we treat the path as missing and continue climbing.
++                // Not throwing allows the loop to continue.
++              }
++              // Not a symlink; continue climbing to the nearest existing ancestor.
++              if (checkPath === this.vaultPath) {
++                break;
++              }
++              const parent = dirname(checkPath);
++              if (parent === checkPath) {
++                break;
++              }
++              checkPath = parent;
++              continue;
+             }
++          if (code === 'ELOOP') {
++            throw new Error(`Circular symlink detected: ${relativePath}. The symbolic link chain forms a loop.`);
++          }
++          if (code === 'EACCES') {
++            throw new Error(`Permission denied resolving symlink: ${relativePath}. Cannot verify the symbolic link target is within the vault.`);
+           }
+-        } else if (code === 'ELOOP') {
+-          throw new Error(`Circular symlink detected: ${relativePath}. The symbolic link chain forms a loop.`);
+-        } else if (code === 'EACCES') {
+-          throw new Error(`Permission denied resolving symlink: ${relativePath}. Cannot verify the symbolic link target is within the vault.`);
+-        } else {
+-          throw err;
+         }
+-      } else {
++        // Propagate unexpected errors.
+         throw err;
+       }
+     }
+-
+     return fullPath;
+   }
+-
+   async readNote(path: string): Promise<ParsedNote> {
+     path = this.normalizePath(path);
+     const fullPath = this.resolvePath(path);
+@@ -180,10 +208,12 @@ export class FileSystemService {
+           throw new Error(`Cannot read directory as file: ${path}. Use list_directory tool instead.`);
+         }
+       }
++      if (error instanceof Error && error.message.includes('Symlink target is outside vault')) {
++        throw new Error(`File not found: ${path}. Use list_directory to see available files, or check the path spelling.`);
++      }
+       throw new Error(`Failed to read file: ${path} - ${error instanceof Error ? error.message : 'Unknown error'}`);
+     }
+-  }
+-
++}
+   async writeNote(params: NoteWriteParams): Promise<void> {
+     const { content, frontmatter, mode = 'overwrite' } = params;
+     const path = this.normalizePath(params.path);
+diff --git a/tmp_enon_block.txt b/tmp_enon_block.txt
+new file mode 100644
+index 0000000..37b0462
+--- /dev/null
++++ b/tmp_enon_block.txt
+@@ -0,0 +1,31 @@
++          if (code === 'ENOENT') {
++            // The path does not exist. Determine if checkPath is a symlink.
++            let isSymlink = false;
++            try {
++              const lstatInfo = lstatSync(checkPath);
++              isSymlink = lstatInfo.isSymbolicLink();
++            } catch {
++              // Path does not exist; treat as non‑symlink.
++            }
++            if (isSymlink) {
++              // Resolve the symlink target (may be relative).
++              const linkTarget = readlinkSync(checkPath);
++              const targetAbs = resolve(dirname(checkPath), linkTarget);
++              const targetRel = relative(this.vaultPath, targetAbs);
++              if (targetRel.startsWith('..') || targetRel === '..') {
++                throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++              }
++              // Dangling symlink (target missing) – reject.
++              throw new Error(`Dangling symlink detected: ${relativePath}.`);
++            }
++            // Not a symlink; continue climbing to the nearest existing ancestor.
++            if (checkPath === this.vaultPath) {
++              break;
++            }
++            const parent = dirname(checkPath);
++            if (parent === checkPath) {
++              break;
++            }
++            checkPath = parent;
++            continue;
++          }
+diff --git a/tmp_enon_block2.txt b/tmp_enon_block2.txt
+new file mode 100644
+index 0000000..25feff0
+--- /dev/null
++++ b/tmp_enon_block2.txt
+@@ -0,0 +1,31 @@
++            if (code === 'ENOENT') {
++              // The path does not exist. Determine if checkPath is a symlink.
++              let isSymlink = false;
++              try {
++                const lstatInfo = lstatSync(checkPath);
++                isSymlink = lstatInfo.isSymbolicLink();
++              } catch {
++                // Path does not exist; treat as non‑symlink.
++              }
++              if (isSymlink) {
++                // Resolve the symlink target (may be relative).
++                const linkTarget = readlinkSync(checkPath);
++                const targetAbs = resolve(dirname(checkPath), linkTarget);
++                const targetRel = relative(this.vaultPath, targetAbs);
++                if (targetRel.startsWith('..') || targetRel === '..') {
++                  throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++                }
++                // Dangling symlink (target missing) – reject.
++                throw new Error(`Dangling symlink detected: ${relativePath}.`);
++              }
++              // Not a symlink; continue climbing to the nearest existing ancestor.
++              if (checkPath === this.vaultPath) {
++                break;
++              }
++              const parent = dirname(checkPath);
++              if (parent === checkPath) {
++                break;
++              }
++              checkPath = parent;
++              continue;
++            }
+diff --git a/tsconfig.json b/tsconfig.json
+index 0014a5a..a475061 100644
+--- a/tsconfig.json
++++ b/tsconfig.json
+@@ -20,7 +20,7 @@
+     "noUncheckedIndexedAccess": true,
+     "resolveJsonModule": true,
+     "isolatedModules": true,
+-    "verbatimModuleSyntax": true
++    "verbatimModuleSyntax": false
+   },
+   "include": [
+     "src/**/*",

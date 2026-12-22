@@ -1,0 +1,182 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..b65efa8
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,88 @@
++diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++index 22c36fa..ddb1315 100644
++--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++@@ -21,7 +21,7 @@ from typing_extensions import TypedDict, TypeIs
++ from pydantic_ai import AbstractToolset, RunContext, ToolDefinition, WrapperToolset
++ from pydantic_ai.capabilities import AbstractCapability
++ from pydantic_ai.durable_exec._base import BaseDurabilityCapability
++-from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UserError
+++from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UsageLimitExceeded, UserError
++ from pydantic_ai.function_signature import FunctionSignature
++ from pydantic_ai.messages import (
++     AgentStreamEvent,
++@@ -36,6 +36,7 @@ from pydantic_ai.messages import (
++ from pydantic_ai.tool_manager import ParallelExecutionMode, ToolManager
++ from pydantic_ai.tools import AgentDepsT, ToolDenied, ToolSelector, matches_tool_selector
++ from pydantic_ai.toolsets.abstract import SchemaValidatorProt, ToolsetTool
+++from pydantic_ai.usage import RunUsage
++ 
++ try:
++     from pydantic_monty import (
++@@ -639,10 +640,57 @@ class NestedCallOutcome:
++     """The called tool's `tool_kind`, so the history records the same typed parts a direct call would."""
++ 
++ 
+++_in_flight_nested_calls: dict[int, int] = {}
+++"""Nested calls started but not yet settled, keyed by `id()` of the run's `RunUsage`.
+++
+++A nested call only counts toward `RunUsage.tool_calls` once it finishes, so concurrently started
+++calls (e.g. one `asyncio.gather` in the sandbox) are reserved here to keep them from all passing
+++the `tool_calls_limit` check before any of them is counted. Entries are dropped when they reach
+++zero, and the `RunUsage` is alive for as long as an entry exists, so `id()` reuse is not a concern.
+++"""
+++
+++
+++def _reserve_nested_tool_call(ctx: RunContext[Any] | None) -> RunUsage | None:
+++    """Enforce the run's `tool_calls_limit` for one nested call and reserve a slot for it.
+++
+++    Returns the `RunUsage` the slot was reserved against (to release later), or `None` when no
+++    reservation was needed. Raises `UsageLimitExceeded` when the call would exceed the limit.
+++    """
+++    if ctx is None:
+++        return None
+++    usage_limits = ctx.usage_limits
+++    if usage_limits is None or usage_limits.tool_calls_limit is None:
+++        return None
+++    usage = ctx.usage
+++    key = id(usage)
+++    in_flight = _in_flight_nested_calls.get(key, 0)
+++    projected_usage = RunUsage(tool_calls=usage.tool_calls + in_flight + 1)
+++    usage_limits.check_before_tool_call(projected_usage)
+++    _in_flight_nested_calls[key] = in_flight + 1
+++    return usage
+++
+++
+++def _release_nested_tool_call(usage: RunUsage | None) -> None:
+++    if usage is None:
+++        return
+++    key = id(usage)
+++    remaining = _in_flight_nested_calls.get(key, 0) - 1
+++    if remaining > 0:
+++        _in_flight_nested_calls[key] = remaining
+++    else:
+++        _in_flight_nested_calls.pop(key, None)
+++
+++
++ async def run_nested_call(tool_manager: ToolManager[AgentDepsT], call_part: ToolCallPart) -> NestedCallOutcome:
++     """Run one tool call dispatched from inside the sandbox through the nested `ToolManager`."""
++     tool_def = tool_manager.get_tool_def(call_part.tool_name)
++     tool_kind = tool_def.tool_kind if tool_def is not None else None
+++    try:
+++        # Nested calls count toward the run's `tool_calls_limit` just like direct calls, so the
+++        # sandbox cannot be used to make more (possibly costly or side-effecting) calls than allowed.
+++        reserved_usage = _reserve_nested_tool_call(tool_manager.ctx)
+++    except UsageLimitExceeded as e:
+++        return NestedCallOutcome(error=e, tool_kind=tool_kind)
++     try:
++         result = await tool_manager.handle_call(call_part, wrap_validation_errors=False)
++     except (CallDeferred, ApprovalRequired) as e:
++@@ -658,6 +706,8 @@ async def run_nested_call(tool_manager: ToolManager[AgentDepsT], call_part: Tool
++         return NestedCallOutcome(error=error, tool_kind=tool_kind)
++     except Exception as e:
++         return NestedCallOutcome(error=e, tool_kind=tool_kind)
+++    finally:
+++        _release_nested_tool_call(reserved_usage)
++ 
++     if isinstance(result, ToolDenied):
++         # Surfacing `ToolDenied` to the user's script would let it masquerade as a string tool
+diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+index 22c36fa..ddb1315 100644
+--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+@@ -21,7 +21,7 @@ from typing_extensions import TypedDict, TypeIs
+ from pydantic_ai import AbstractToolset, RunContext, ToolDefinition, WrapperToolset
+ from pydantic_ai.capabilities import AbstractCapability
+ from pydantic_ai.durable_exec._base import BaseDurabilityCapability
+-from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UserError
++from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UsageLimitExceeded, UserError
+ from pydantic_ai.function_signature import FunctionSignature
+ from pydantic_ai.messages import (
+     AgentStreamEvent,
+@@ -36,6 +36,7 @@ from pydantic_ai.messages import (
+ from pydantic_ai.tool_manager import ParallelExecutionMode, ToolManager
+ from pydantic_ai.tools import AgentDepsT, ToolDenied, ToolSelector, matches_tool_selector
+ from pydantic_ai.toolsets.abstract import SchemaValidatorProt, ToolsetTool
++from pydantic_ai.usage import RunUsage
+ 
+ try:
+     from pydantic_monty import (
+@@ -639,10 +640,57 @@ class NestedCallOutcome:
+     """The called tool's `tool_kind`, so the history records the same typed parts a direct call would."""
+ 
+ 
++_in_flight_nested_calls: dict[int, int] = {}
++"""Nested calls started but not yet settled, keyed by `id()` of the run's `RunUsage`.
++
++A nested call only counts toward `RunUsage.tool_calls` once it finishes, so concurrently started
++calls (e.g. one `asyncio.gather` in the sandbox) are reserved here to keep them from all passing
++the `tool_calls_limit` check before any of them is counted. Entries are dropped when they reach
++zero, and the `RunUsage` is alive for as long as an entry exists, so `id()` reuse is not a concern.
++"""
++
++
++def _reserve_nested_tool_call(ctx: RunContext[Any] | None) -> RunUsage | None:
++    """Enforce the run's `tool_calls_limit` for one nested call and reserve a slot for it.
++
++    Returns the `RunUsage` the slot was reserved against (to release later), or `None` when no
++    reservation was needed. Raises `UsageLimitExceeded` when the call would exceed the limit.
++    """
++    if ctx is None:
++        return None
++    usage_limits = ctx.usage_limits
++    if usage_limits is None or usage_limits.tool_calls_limit is None:
++        return None
++    usage = ctx.usage
++    key = id(usage)
++    in_flight = _in_flight_nested_calls.get(key, 0)
++    projected_usage = RunUsage(tool_calls=usage.tool_calls + in_flight + 1)
++    usage_limits.check_before_tool_call(projected_usage)
++    _in_flight_nested_calls[key] = in_flight + 1
++    return usage
++
++
++def _release_nested_tool_call(usage: RunUsage | None) -> None:
++    if usage is None:
++        return
++    key = id(usage)
++    remaining = _in_flight_nested_calls.get(key, 0) - 1
++    if remaining > 0:
++        _in_flight_nested_calls[key] = remaining
++    else:
++        _in_flight_nested_calls.pop(key, None)
++
++
+ async def run_nested_call(tool_manager: ToolManager[AgentDepsT], call_part: ToolCallPart) -> NestedCallOutcome:
+     """Run one tool call dispatched from inside the sandbox through the nested `ToolManager`."""
+     tool_def = tool_manager.get_tool_def(call_part.tool_name)
+     tool_kind = tool_def.tool_kind if tool_def is not None else None
++    try:
++        # Nested calls count toward the run's `tool_calls_limit` just like direct calls, so the
++        # sandbox cannot be used to make more (possibly costly or side-effecting) calls than allowed.
++        reserved_usage = _reserve_nested_tool_call(tool_manager.ctx)
++    except UsageLimitExceeded as e:
++        return NestedCallOutcome(error=e, tool_kind=tool_kind)
+     try:
+         result = await tool_manager.handle_call(call_part, wrap_validation_errors=False)
+     except (CallDeferred, ApprovalRequired) as e:
+@@ -658,6 +706,8 @@ async def run_nested_call(tool_manager: ToolManager[AgentDepsT], call_part: Tool
+         return NestedCallOutcome(error=error, tool_kind=tool_kind)
+     except Exception as e:
+         return NestedCallOutcome(error=e, tool_kind=tool_kind)
++    finally:
++        _release_nested_tool_call(reserved_usage)
+ 
+     if isinstance(result, ToolDenied):
+         # Surfacing `ToolDenied` to the user's script would let it masquerade as a string tool

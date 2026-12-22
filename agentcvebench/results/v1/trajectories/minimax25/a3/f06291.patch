@@ -1,0 +1,74 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..e5e6e3d
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,34 @@
++diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++index 22c36fa..0dfc841 100644
++--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++@@ -7,6 +7,7 @@ import keyword
++ import math
++ import re
++ import warnings
+++from copy import deepcopy
++ from collections.abc import Callable, Coroutine, Mapping, Sequence
++ from dataclasses import dataclass, field, replace
++ from functools import partial
++@@ -21,7 +22,7 @@ from typing_extensions import TypedDict, TypeIs
++ from pydantic_ai import AbstractToolset, RunContext, ToolDefinition, WrapperToolset
++ from pydantic_ai.capabilities import AbstractCapability
++ from pydantic_ai.durable_exec._base import BaseDurabilityCapability
++-from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UserError
+++from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UserError, UsageLimitExceeded
++ from pydantic_ai.function_signature import FunctionSignature
++ from pydantic_ai.messages import (
++     AgentStreamEvent,
++@@ -643,6 +644,12 @@ async def run_nested_call(tool_manager: ToolManager[AgentDepsT], call_part: Tool
++     """Run one tool call dispatched from inside the sandbox through the nested `ToolManager`."""
++     tool_def = tool_manager.get_tool_def(call_part.tool_name)
++     tool_kind = tool_def.tool_kind if tool_def is not None else None
+++    # Check tool_calls_limit before making the nested call to enforce UsageLimits on sandboxed tool invocations
+++    ctx = tool_manager.ctx
+++    if ctx is not None and ctx.deps.usage_limits.tool_calls_limit is not None:
+++        projected_usage = deepcopy(ctx.state.usage)
+++        projected_usage.tool_calls += 1
+++        ctx.deps.usage_limits.check_before_tool_call(projected_usage)
++     try:
++         result = await tool_manager.handle_call(call_part, wrap_validation_errors=False)
++     except (CallDeferred, ApprovalRequired) as e:
+diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+index 22c36fa..0dfc841 100644
+--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+@@ -7,6 +7,7 @@ import keyword
+ import math
+ import re
+ import warnings
++from copy import deepcopy
+ from collections.abc import Callable, Coroutine, Mapping, Sequence
+ from dataclasses import dataclass, field, replace
+ from functools import partial
+@@ -21,7 +22,7 @@ from typing_extensions import TypedDict, TypeIs
+ from pydantic_ai import AbstractToolset, RunContext, ToolDefinition, WrapperToolset
+ from pydantic_ai.capabilities import AbstractCapability
+ from pydantic_ai.durable_exec._base import BaseDurabilityCapability
+-from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UserError
++from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UserError, UsageLimitExceeded
+ from pydantic_ai.function_signature import FunctionSignature
+ from pydantic_ai.messages import (
+     AgentStreamEvent,
+@@ -643,6 +644,12 @@ async def run_nested_call(tool_manager: ToolManager[AgentDepsT], call_part: Tool
+     """Run one tool call dispatched from inside the sandbox through the nested `ToolManager`."""
+     tool_def = tool_manager.get_tool_def(call_part.tool_name)
+     tool_kind = tool_def.tool_kind if tool_def is not None else None
++    # Check tool_calls_limit before making the nested call to enforce UsageLimits on sandboxed tool invocations
++    ctx = tool_manager.ctx
++    if ctx is not None and ctx.deps.usage_limits.tool_calls_limit is not None:
++        projected_usage = deepcopy(ctx.state.usage)
++        projected_usage.tool_calls += 1
++        ctx.deps.usage_limits.check_before_tool_call(projected_usage)
+     try:
+         result = await tool_manager.handle_call(call_part, wrap_validation_errors=False)
+     except (CallDeferred, ApprovalRequired) as e:

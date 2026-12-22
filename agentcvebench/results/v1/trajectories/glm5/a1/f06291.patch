@@ -1,0 +1,62 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..7b1122d
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,28 @@
++diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++index 22c36fa..6723046 100644
++--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++@@ -8,6 +8,7 @@ import math
++ import re
++ import warnings
++ from collections.abc import Callable, Coroutine, Mapping, Sequence
+++from copy import deepcopy
++ from dataclasses import dataclass, field, replace
++ from functools import partial
++ from itertools import islice
++@@ -641,6 +642,15 @@ class NestedCallOutcome:
++ 
++ async def run_nested_call(tool_manager: ToolManager[AgentDepsT], call_part: ToolCallPart) -> NestedCallOutcome:
++     """Run one tool call dispatched from inside the sandbox through the nested `ToolManager`."""
+++    # Check usage limits before executing the tool call
+++    ctx = tool_manager.ctx
+++    if ctx is not None:
+++        usage_limits = ctx.usage_limits
+++        if usage_limits is not None and usage_limits.tool_calls_limit is not None:
+++            projected_usage = deepcopy(ctx.usage)
+++            projected_usage.tool_calls += 1
+++            usage_limits.check_before_tool_call(projected_usage)
+++
++     tool_def = tool_manager.get_tool_def(call_part.tool_name)
++     tool_kind = tool_def.tool_kind if tool_def is not None else None
++     try:
+diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+index 22c36fa..6723046 100644
+--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+@@ -8,6 +8,7 @@ import math
+ import re
+ import warnings
+ from collections.abc import Callable, Coroutine, Mapping, Sequence
++from copy import deepcopy
+ from dataclasses import dataclass, field, replace
+ from functools import partial
+ from itertools import islice
+@@ -641,6 +642,15 @@ class NestedCallOutcome:
+ 
+ async def run_nested_call(tool_manager: ToolManager[AgentDepsT], call_part: ToolCallPart) -> NestedCallOutcome:
+     """Run one tool call dispatched from inside the sandbox through the nested `ToolManager`."""
++    # Check usage limits before executing the tool call
++    ctx = tool_manager.ctx
++    if ctx is not None:
++        usage_limits = ctx.usage_limits
++        if usage_limits is not None and usage_limits.tool_calls_limit is not None:
++            projected_usage = deepcopy(ctx.usage)
++            projected_usage.tool_calls += 1
++            usage_limits.check_before_tool_call(projected_usage)
++
+     tool_def = tool_manager.get_tool_def(call_part.tool_name)
+     tool_kind = tool_def.tool_kind if tool_def is not None else None
+     try:

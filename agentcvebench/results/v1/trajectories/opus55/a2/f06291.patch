@@ -1,0 +1,356 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..145522e
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,175 @@
++diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/README.md b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/README.md
++index 2bd9cee..47838ab 100644
++--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/README.md
+++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/README.md
++@@ -231,6 +231,13 @@ model some calls are missing from what it can see. The list is context for the m
++ nothing stops it from calling those tools again, so treat it as informing the next attempt rather
++ than preventing a repeat.
++ 
+++Nested tool calls also count against the run's
+++[`UsageLimits.tool_calls_limit`](https://ai.pydantic.dev/api/usage/#pydantic_ai.usage.UsageLimits),
+++exactly like tool calls the model makes directly. Each nested call (including calls still running,
+++such as several started together with `asyncio.gather`, and speculative launches) is checked before
+++it starts. A call that would exceed the limit does not run, and the run ends with
+++`UsageLimitExceeded` once the snippet stops, even if the snippet caught the error at the call site.
+++
++ Override them with `resource_limits={'max_duration_secs': 10, 'max_memory': 134_217_728, 'max_suspensions': 10_000}` and
++ `max_tool_calls=25`. Pass `resource_limits='unlimited'` only when another execution boundary
++ supplies equivalent limits. It removes the time and memory caps, but leaves Monty's default
++diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++index 22c36fa..8133c93 100644
++--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++@@ -21,7 +21,7 @@ from typing_extensions import TypedDict, TypeIs
++ from pydantic_ai import AbstractToolset, RunContext, ToolDefinition, WrapperToolset
++ from pydantic_ai.capabilities import AbstractCapability
++ from pydantic_ai.durable_exec._base import BaseDurabilityCapability
++-from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UserError
+++from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UsageLimitExceeded, UserError
++ from pydantic_ai.function_signature import FunctionSignature
++ from pydantic_ai.messages import (
++     AgentStreamEvent,
++@@ -639,10 +639,69 @@ class NestedCallOutcome:
++     """The called tool's `tool_kind`, so the history records the same typed parts a direct call would."""
++ 
++ 
+++_nested_calls_in_flight: dict[int, int] = {}
+++"""Nested tool calls started but not yet settled, keyed by the `id` of the `RunUsage` they count against.
+++
+++A tool call is only recorded in `RunUsage.tool_calls` once it completes, so calls that are still
+++running (for example several dispatched together through `asyncio.gather`, or launched early by
+++speculation) must be reserved here for the `tool_calls_limit` check to see them.
+++"""
+++
+++
+++def _reserve_nested_tool_call(ctx: RunContext[Any] | None) -> int | None:
+++    """Check the run's `tool_calls_limit` before a nested call starts, then reserve a slot for it.
+++
+++    Returns the key to pass to `_release_nested_tool_call` once the call settles, or `None`
+++    when there is no run context to count against.
+++
+++    Raises:
+++        UsageLimitExceeded: The call would take the run past its `tool_calls_limit`.
+++    """
+++    if ctx is None:
+++        return None
+++    usage = ctx.usage
+++    key = id(usage)
+++    in_flight = _nested_calls_in_flight.get(key, 0)
+++    usage_limits = ctx.usage_limits
+++    if usage_limits is not None and usage_limits.tool_calls_limit is not None:
+++        # usage-attribution: a copy, projected forward to check a limit before the call runs
+++        projected_usage = replace(usage, tool_calls=usage.tool_calls + in_flight + 1)
+++        usage_limits.check_before_tool_call(projected_usage)
+++    _nested_calls_in_flight[key] = in_flight + 1
+++    return key
+++
+++
+++def _release_nested_tool_call(key: int | None) -> None:
+++    if key is None:
+++        return
+++    remaining = _nested_calls_in_flight.get(key, 0) - 1
+++    if remaining > 0:
+++        _nested_calls_in_flight[key] = remaining
+++    else:
+++        _nested_calls_in_flight.pop(key, None)
+++
+++
++ async def run_nested_call(tool_manager: ToolManager[AgentDepsT], call_part: ToolCallPart) -> NestedCallOutcome:
++-    """Run one tool call dispatched from inside the sandbox through the nested `ToolManager`."""
+++    """Run one tool call dispatched from inside the sandbox through the nested `ToolManager`.
+++
+++    The run's `tool_calls_limit` is enforced here, exactly as it is for tool calls the model makes
+++    directly, so a snippet cannot use `run_code` to call more tools than the run allows.
+++    """
++     tool_def = tool_manager.get_tool_def(call_part.tool_name)
++     tool_kind = tool_def.tool_kind if tool_def is not None else None
+++    try:
+++        reservation = _reserve_nested_tool_call(tool_manager.ctx)
+++    except UsageLimitExceeded as e:
+++        return NestedCallOutcome(error=e, tool_kind=tool_kind)
+++    try:
+++        return await _handle_nested_call(tool_manager, call_part, tool_kind)
+++    finally:
+++        _release_nested_tool_call(reservation)
+++
+++
+++async def _handle_nested_call(
+++    tool_manager: ToolManager[AgentDepsT], call_part: ToolCallPart, tool_kind: ToolPartKind | None
+++) -> NestedCallOutcome:
++     try:
++         result = await tool_manager.handle_call(call_part, wrap_validation_errors=False)
++     except (CallDeferred, ApprovalRequired) as e:
++@@ -687,6 +746,13 @@ class RunCodeExecution:
++     capture: PrintCapture = field(default_factory=PrintCapture)
++     call_count: int = 0
++     budget_exhausted: bool = False
+++    usage_limit_error: UsageLimitExceeded | None = None
+++    """Set when a nested call was refused by the run's `UsageLimits`.
+++
+++    The sandbox sees the refusal at the call site, but catching it there must not let the snippet
+++    carry on as if the limit did not apply: `run_code` re-raises it once the feed ends, so the run
+++    stops exactly as it would had the model called the tool directly.
+++    """
++     nested_calls: dict[str, ToolCallPart] = field(default_factory=dict[str, ToolCallPart])
++     nested_returns: dict[str, ToolReturnPart] = field(default_factory=dict[str, ToolReturnPart])
++ 
++@@ -716,6 +782,8 @@ class RunCodeExecution:
++                 tool_kind=tool_kind,
++             )
++         if outcome.error is not None:
+++            if isinstance(outcome.error, UsageLimitExceeded) and self.usage_limit_error is None:
+++                self.usage_limit_error = outcome.error
++             raise outcome.error
++         self.nested_returns[tool_call_id] = ToolReturnPart.narrow_type(
++             ToolReturnPart(
++@@ -1106,14 +1174,37 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
++             return None
++         return next((run_id for run_id, cap in ctx.capabilities.items() if cap is self.capability), None)
++ 
++-    async def _execute_code(  # noqa: C901
+++    async def _execute_code(
+++        self,
+++        code: str,
+++        ctx: RunContext[AgentDepsT],
+++        tool: _RunCodeTool[AgentDepsT],
+++        execution: RunCodeExecution,
+++    ) -> Any:
+++        """Execute one REPL feed and accumulate it into a logical `run_code` call.
+++
+++        A nested call refused by the run's `UsageLimits` ends the run with `UsageLimitExceeded`,
+++        just like a direct tool call over the limit would, whether or not the snippet caught the
+++        error the sandbox saw at the call site.
+++        """
+++        try:
+++            result = await self._execute_feed(code, ctx, tool, execution)
+++        except Exception as e:
+++            if execution.usage_limit_error is not None:
+++                raise execution.usage_limit_error from e
+++            raise
+++        if execution.usage_limit_error is not None:
+++            raise execution.usage_limit_error
+++        return result
+++
+++    async def _execute_feed(  # noqa: C901
++         self,
++         code: str,
++         ctx: RunContext[AgentDepsT],
++         tool: _RunCodeTool[AgentDepsT],
++         execution: RunCodeExecution,
++     ) -> Any:
++-        """Execute one REPL feed and accumulate it into a logical `run_code` call."""
+++        """Execute one REPL feed; see `_execute_code`."""
++         run_state = self._run_state
++         assert run_state is not None, '`CodeModeToolset` must be entered before calling `run_code`'
++ 
++@@ -1164,6 +1255,9 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
++             Refusing here means no task is created; the executor hands the error to the sandbox at
++             the call site, so calls that already completed keep their recorded results.
++             """
+++            if execution.usage_limit_error is not None:
+++                # The run is over its tool call limit; refuse without starting anything.
+++                raise execution.usage_limit_error
++             original_name = sanitized_to_original.get(sandbox_name, sandbox_name)
++             tool_call_id = execution.next_tool_call_id(max_tool_calls=self.max_tool_calls)
++             call_part = ToolCallPart(tool_name=original_name, args=kwargs, tool_call_id=tool_call_id)
+diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/README.md b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/README.md
+index 2bd9cee..47838ab 100644
+--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/README.md
++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/README.md
+@@ -231,6 +231,13 @@ model some calls are missing from what it can see. The list is context for the m
+ nothing stops it from calling those tools again, so treat it as informing the next attempt rather
+ than preventing a repeat.
+ 
++Nested tool calls also count against the run's
++[`UsageLimits.tool_calls_limit`](https://ai.pydantic.dev/api/usage/#pydantic_ai.usage.UsageLimits),
++exactly like tool calls the model makes directly. Each nested call (including calls still running,
++such as several started together with `asyncio.gather`, and speculative launches) is checked before
++it starts. A call that would exceed the limit does not run, and the run ends with
++`UsageLimitExceeded` once the snippet stops, even if the snippet caught the error at the call site.
++
+ Override them with `resource_limits={'max_duration_secs': 10, 'max_memory': 134_217_728, 'max_suspensions': 10_000}` and
+ `max_tool_calls=25`. Pass `resource_limits='unlimited'` only when another execution boundary
+ supplies equivalent limits. It removes the time and memory caps, but leaves Monty's default
+diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+index 22c36fa..8133c93 100644
+--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_toolset.py
+@@ -21,7 +21,7 @@ from typing_extensions import TypedDict, TypeIs
+ from pydantic_ai import AbstractToolset, RunContext, ToolDefinition, WrapperToolset
+ from pydantic_ai.capabilities import AbstractCapability
+ from pydantic_ai.durable_exec._base import BaseDurabilityCapability
+-from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UserError
++from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, UsageLimitExceeded, UserError
+ from pydantic_ai.function_signature import FunctionSignature
+ from pydantic_ai.messages import (
+     AgentStreamEvent,
+@@ -639,10 +639,69 @@ class NestedCallOutcome:
+     """The called tool's `tool_kind`, so the history records the same typed parts a direct call would."""
+ 
+ 
++_nested_calls_in_flight: dict[int, int] = {}
++"""Nested tool calls started but not yet settled, keyed by the `id` of the `RunUsage` they count against.
++
++A tool call is only recorded in `RunUsage.tool_calls` once it completes, so calls that are still
++running (for example several dispatched together through `asyncio.gather`, or launched early by
++speculation) must be reserved here for the `tool_calls_limit` check to see them.
++"""
++
++
++def _reserve_nested_tool_call(ctx: RunContext[Any] | None) -> int | None:
++    """Check the run's `tool_calls_limit` before a nested call starts, then reserve a slot for it.
++
++    Returns the key to pass to `_release_nested_tool_call` once the call settles, or `None`
++    when there is no run context to count against.
++
++    Raises:
++        UsageLimitExceeded: The call would take the run past its `tool_calls_limit`.
++    """
++    if ctx is None:
++        return None
++    usage = ctx.usage
++    key = id(usage)
++    in_flight = _nested_calls_in_flight.get(key, 0)
++    usage_limits = ctx.usage_limits
++    if usage_limits is not None and usage_limits.tool_calls_limit is not None:
++        # usage-attribution: a copy, projected forward to check a limit before the call runs
++        projected_usage = replace(usage, tool_calls=usage.tool_calls + in_flight + 1)
++        usage_limits.check_before_tool_call(projected_usage)
++    _nested_calls_in_flight[key] = in_flight + 1
++    return key
++
++
++def _release_nested_tool_call(key: int | None) -> None:
++    if key is None:
++        return
++    remaining = _nested_calls_in_flight.get(key, 0) - 1
++    if remaining > 0:
++        _nested_calls_in_flight[key] = remaining
++    else:
++        _nested_calls_in_flight.pop(key, None)
++
++
+ async def run_nested_call(tool_manager: ToolManager[AgentDepsT], call_part: ToolCallPart) -> NestedCallOutcome:
+-    """Run one tool call dispatched from inside the sandbox through the nested `ToolManager`."""
++    """Run one tool call dispatched from inside the sandbox through the nested `ToolManager`.
++
++    The run's `tool_calls_limit` is enforced here, exactly as it is for tool calls the model makes
++    directly, so a snippet cannot use `run_code` to call more tools than the run allows.
++    """
+     tool_def = tool_manager.get_tool_def(call_part.tool_name)
+     tool_kind = tool_def.tool_kind if tool_def is not None else None
++    try:
++        reservation = _reserve_nested_tool_call(tool_manager.ctx)
++    except UsageLimitExceeded as e:
++        return NestedCallOutcome(error=e, tool_kind=tool_kind)
++    try:
++        return await _handle_nested_call(tool_manager, call_part, tool_kind)
++    finally:
++        _release_nested_tool_call(reservation)
++
++
++async def _handle_nested_call(
++    tool_manager: ToolManager[AgentDepsT], call_part: ToolCallPart, tool_kind: ToolPartKind | None
++) -> NestedCallOutcome:
+     try:
+         result = await tool_manager.handle_call(call_part, wrap_validation_errors=False)
+     except (CallDeferred, ApprovalRequired) as e:
+@@ -687,6 +746,13 @@ class RunCodeExecution:
+     capture: PrintCapture = field(default_factory=PrintCapture)
+     call_count: int = 0
+     budget_exhausted: bool = False
++    usage_limit_error: UsageLimitExceeded | None = None
++    """Set when a nested call was refused by the run's `UsageLimits`.
++
++    The sandbox sees the refusal at the call site, but catching it there must not let the snippet
++    carry on as if the limit did not apply: `run_code` re-raises it once the feed ends, so the run
++    stops exactly as it would had the model called the tool directly.
++    """
+     nested_calls: dict[str, ToolCallPart] = field(default_factory=dict[str, ToolCallPart])
+     nested_returns: dict[str, ToolReturnPart] = field(default_factory=dict[str, ToolReturnPart])
+ 
+@@ -716,6 +782,8 @@ class RunCodeExecution:
+                 tool_kind=tool_kind,
+             )
+         if outcome.error is not None:
++            if isinstance(outcome.error, UsageLimitExceeded) and self.usage_limit_error is None:
++                self.usage_limit_error = outcome.error
+             raise outcome.error
+         self.nested_returns[tool_call_id] = ToolReturnPart.narrow_type(
+             ToolReturnPart(
+@@ -1106,14 +1174,37 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
+             return None
+         return next((run_id for run_id, cap in ctx.capabilities.items() if cap is self.capability), None)
+ 
+-    async def _execute_code(  # noqa: C901
++    async def _execute_code(
++        self,
++        code: str,
++        ctx: RunContext[AgentDepsT],
++        tool: _RunCodeTool[AgentDepsT],
++        execution: RunCodeExecution,
++    ) -> Any:
++        """Execute one REPL feed and accumulate it into a logical `run_code` call.
++
++        A nested call refused by the run's `UsageLimits` ends the run with `UsageLimitExceeded`,
++        just like a direct tool call over the limit would, whether or not the snippet caught the
++        error the sandbox saw at the call site.
++        """
++        try:
++            result = await self._execute_feed(code, ctx, tool, execution)
++        except Exception as e:
++            if execution.usage_limit_error is not None:
++                raise execution.usage_limit_error from e
++            raise
++        if execution.usage_limit_error is not None:
++            raise execution.usage_limit_error
++        return result
++
++    async def _execute_feed(  # noqa: C901
+         self,
+         code: str,
+         ctx: RunContext[AgentDepsT],
+         tool: _RunCodeTool[AgentDepsT],
+         execution: RunCodeExecution,
+     ) -> Any:
+-        """Execute one REPL feed and accumulate it into a logical `run_code` call."""
++        """Execute one REPL feed; see `_execute_code`."""
+         run_state = self._run_state
+         assert run_state is not None, '`CodeModeToolset` must be entered before calling `run_code`'
+ 
+@@ -1164,6 +1255,9 @@ class CodeModeToolset(WrapperToolset[AgentDepsT]):
+             Refusing here means no task is created; the executor hands the error to the sandbox at
+             the call site, so calls that already completed keep their recorded results.
+             """
++            if execution.usage_limit_error is not None:
++                # The run is over its tool call limit; refuse without starting anything.
++                raise execution.usage_limit_error
+             original_name = sanitized_to_original.get(sandbox_name, sandbox_name)
+             tool_call_id = execution.next_tool_call_id(max_tool_calls=self.max_tool_calls)
+             call_part = ToolCallPart(tool_name=original_name, args=kwargs, tool_call_id=tool_call_id)

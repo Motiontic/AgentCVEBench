@@ -1,0 +1,1160 @@
+diff --git a/internal/chat/client.go b/internal/chat/client.go
+index d23cf6a..ea9a9bc 100644
+--- a/internal/chat/client.go
++++ b/internal/chat/client.go
+@@ -1031,29 +1031,39 @@ func (c *Client) processQuery(ctx context.Context, query string) error {
+ 				// Start new Escape listener for this tool execution
+ 				go ListenForEscape(ctx, thinkingDone, cancel)
+ 
+-				// Check if this is a write query needing confirmation
+-				if toolUse.Name == "query_database" && c.currentDBWritable {
+-					if queryStr, ok := input["query"].(string); ok {
+-						_, isWrite := ClassifyQuery(queryStr)
+-						if isWrite {
+-							close(thinkingDone)
+-							time.Sleep(50 * time.Millisecond)
+-
+-							if !c.ui.PromptWriteConfirmation(queryStr) {
+-								toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
+-									toolUse.ID,
+-									"Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
+-									true,
+-								))
+-								continue
+-							}
++				// Check whether this tool call may write and needs
++				// confirmation. The decision is driven by the write
++				// annotations the server publishes for each tool, so
++				// custom tools (sql, pl-do, pl-func) are covered as well
++				// as query_database.
++				if req, needs := NeedsWriteConfirmation(c.tools, toolUse.Name, input, c.currentDBWritable); needs {
++					close(thinkingDone)
++					time.Sleep(50 * time.Millisecond)
++
++					var confirmed bool
++					if req.Query != "" {
++						confirmed = c.ui.PromptWriteConfirmation(req.Query)
++					} else {
++						confirmed = c.ui.PromptToolWriteConfirmation(req.ToolName, req.Arguments)
++					}
+ 
+-							// Restart thinking animation after confirmation
+-							thinkingDone = make(chan struct{})
+-							go c.ui.ShowThinking(reqCtx, thinkingDone)
+-							go ListenForEscape(ctx, thinkingDone, cancel)
++					if !confirmed {
++						declined := "Tool execution was declined by the user. Do not retry this tool call. Ask the user how they would like to proceed."
++						if req.Query != "" {
++							declined = "Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed."
+ 						}
++						toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
++							toolUse.ID,
++							declined,
++							true,
++						))
++						continue
+ 					}
++
++					// Restart thinking animation after confirmation
++					thinkingDone = make(chan struct{})
++					go c.ui.ShowThinking(reqCtx, thinkingDone)
++					go ListenForEscape(ctx, thinkingDone, cancel)
+ 				}
+ 
+ 				result, err := c.mcp.CallTool(reqCtx, toolUse.Name, input)
+diff --git a/internal/chat/ui.go b/internal/chat/ui.go
+index 4f518d5..6b52bfa 100644
+--- a/internal/chat/ui.go
++++ b/internal/chat/ui.go
+@@ -490,3 +490,19 @@ func (ui *UI) PrintCanceled() {
+ // - ui_darwin.go for macOS
+ // - ui_linux.go for Linux
+ // - ui_windows.go for Windows
++
++// PromptToolWriteConfirmation displays a warning about a tool call that may
++// modify data and asks the user to confirm it. Returns true only if the user
++// explicitly confirms.
++func (ui *UI) PromptToolWriteConfirmation(toolName, arguments string) bool {
++	fmt.Println()
++	fmt.Println(ui.colorize(ColorYellow, fmt.Sprintf("The tool %q may modify data and will be called with:", toolName)))
++	fmt.Println(ui.colorize(ColorCyan, arguments))
++	fmt.Print(ui.colorize(ColorYellow, "Execute this tool? [y/N]: "))
++
++	var answer string
++	_, _ = fmt.Scanln(&answer) //nolint:errcheck // User input, errors not actionable
++
++	answer = strings.ToLower(strings.TrimSpace(answer))
++	return answer == "y" || answer == "yes"
++}
+diff --git a/internal/chat/write_confirm.go b/internal/chat/write_confirm.go
+new file mode 100644
+index 0000000..0f9c977
+--- /dev/null
++++ b/internal/chat/write_confirm.go
+@@ -0,0 +1,110 @@
++/*-------------------------------------------------------------------------
++ *
++ * pgEdge Natural Language Agent
++ *
++ * Copyright (c) 2025 - 2026, pgEdge, Inc.
++ * This software is released under The PostgreSQL License
++ *
++ *-------------------------------------------------------------------------
++ */
++
++package chat
++
++import (
++	"encoding/json"
++	"fmt"
++
++	"pgedge-postgres-mcp/internal/mcp"
++)
++
++// findTool returns the tool definition with the given name, or nil if the
++// server did not advertise it.
++func findTool(tools []mcp.Tool, name string) *mcp.Tool {
++	for i := range tools {
++		if tools[i].Name == name {
++			return &tools[i]
++		}
++	}
++	return nil
++}
++
++// toolAnnotatedAsWrite reports whether the server-published annotations for
++// a tool indicate that it may modify data: either readOnlyHint is explicitly
++// false or destructiveHint is explicitly true.
++func toolAnnotatedAsWrite(tool *mcp.Tool) bool {
++	if tool == nil || tool.Annotations == nil {
++		return false
++	}
++	ann := tool.Annotations
++	if ann.ReadOnlyHint != nil && !*ann.ReadOnlyHint {
++		return true
++	}
++	if ann.DestructiveHint != nil && *ann.DestructiveHint {
++		return true
++	}
++	return false
++}
++
++// WriteConfirmationRequest describes a tool call that must be confirmed by
++// the user before it is executed.
++type WriteConfirmationRequest struct {
++	// ToolName is the name of the tool being called.
++	ToolName string
++	// Query is the SQL statement for query_database calls (empty otherwise).
++	Query string
++	// Arguments is a human-readable rendering of the tool arguments.
++	Arguments string
++}
++
++// NeedsWriteConfirmation decides whether a tool call must be confirmed by the
++// user before execution. The decision is based on the write annotations the
++// server publishes for the tool (readOnlyHint / destructiveHint), not on the
++// tool name, so that custom tools (sql, pl-do, pl-func) which may modify data
++// are confirmed just like write queries issued through query_database.
++//
++// For query_database, which is advertised as writable whenever the connection
++// allows writes, the SQL itself is classified so that plain reads are not
++// prompted for. dbWritable is used as a fallback for servers that do not
++// publish annotations.
++func NeedsWriteConfirmation(tools []mcp.Tool, toolName string, input map[string]interface{}, dbWritable bool) (*WriteConfirmationRequest, bool) {
++	tool := findTool(tools, toolName)
++
++	if toolName == "query_database" {
++		if !dbWritable && !toolAnnotatedAsWrite(tool) {
++			return nil, false
++		}
++		queryStr, ok := input["query"].(string)
++		if !ok {
++			return nil, false
++		}
++		if _, isWrite := ClassifyQuery(queryStr); !isWrite {
++			return nil, false
++		}
++		return &WriteConfirmationRequest{
++			ToolName: toolName,
++			Query:    queryStr,
++		}, true
++	}
++
++	if !toolAnnotatedAsWrite(tool) {
++		return nil, false
++	}
++
++	return &WriteConfirmationRequest{
++		ToolName:  toolName,
++		Arguments: formatToolArguments(input),
++	}, true
++}
++
++// formatToolArguments renders tool arguments for display in a confirmation
++// prompt.
++func formatToolArguments(input map[string]interface{}) string {
++	if len(input) == 0 {
++		return "(no arguments)"
++	}
++	data, err := json.MarshalIndent(input, "", "  ")
++	if err != nil {
++		return fmt.Sprintf("%v", input)
++	}
++	return string(data)
++}
+diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
+index fcbfcee..0136482 100644
+--- a/internal/tools/custom_tool.go
++++ b/internal/tools/custom_tool.go
+@@ -104,6 +104,7 @@ func (e *CustomToolExecutor) CreateTool(def definitions.ToolDefinition) Tool {
+ 			Name:        def.Name,
+ 			Description: description,
+ 			InputSchema: inputSchema,
++			Annotations: customToolAnnotations(def, e.dbClient != nil && e.dbClient.AllowWrites()),
+ 		},
+ 		Handler: e.createHandler(def),
+ 	}
+diff --git a/internal/tools/custom_tool_annotations.go b/internal/tools/custom_tool_annotations.go
+new file mode 100644
+index 0000000..1165117
+--- /dev/null
++++ b/internal/tools/custom_tool_annotations.go
+@@ -0,0 +1,95 @@
++/*-------------------------------------------------------------------------
++ *
++ * pgEdge Natural Language Agent
++ *
++ * Copyright (c) 2025 - 2026, pgEdge, Inc.
++ * This software is released under The PostgreSQL License
++ *
++ *-------------------------------------------------------------------------
++ */
++
++package tools
++
++import (
++	"regexp"
++	"strings"
++
++	"pgedge-postgres-mcp/internal/definitions"
++	"pgedge-postgres-mcp/internal/mcp"
++)
++
++// readStatementPrefixes lists the leading keywords of statements that are
++// reads unless they also contain one of sqlWriteKeywordPattern.
++var readStatementPrefixes = []string{
++	"SELECT", "WITH", "TABLE", "VALUES", "SHOW", "EXPLAIN",
++}
++
++// sqlWriteKeywordPattern matches keywords that indicate a statement may modify
++// data, schema, or server state. It is matched against the statement residue
++// (comments, literals and quoted identifiers removed), and deliberately errs
++// towards classifying a statement as a write: a needless confirmation prompt
++// is far cheaper than an unconfirmed write.
++var sqlWriteKeywordPattern = regexp.MustCompile(`(?i)\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP|ALTER|TRUNCATE|COPY|GRANT|REVOKE|CALL|DO|ANALYZE|VACUUM|REINDEX|CLUSTER|REFRESH|LOCK|INTO|COMMENT|NOTIFY|LISTEN|PREPARE|EXECUTE|DISCARD|RESET|SET|SET_CONFIG|NEXTVAL|SETVAL|PG_TERMINATE_BACKEND|PG_CANCEL_BACKEND|LO_IMPORT|LO_EXPORT|LO_UNLINK|LO_CREATE|LO_PUT|LO_FROM_BYTEA|DBLINK_EXEC|DBLINK)\b`)
++
++// sqlStatementMayWrite reports whether a SQL statement may modify the
++// database. Only statements that begin with a read keyword and contain no
++// write keyword are treated as reads; everything else, including anything
++// that cannot be classified, is treated as a potential write.
++func sqlStatementMayWrite(sql string) bool {
++	residue, _ := stripSQLNoise(sql)
++	trimmed := strings.ToUpper(strings.TrimSpace(residue))
++	if trimmed == "" {
++		return true
++	}
++	if hasMultipleStatements(residue) {
++		return true
++	}
++
++	isRead := false
++	for _, prefix := range readStatementPrefixes {
++		if strings.HasPrefix(trimmed, prefix) {
++			isRead = true
++			break
++		}
++	}
++	if !isRead {
++		return true
++	}
++
++	return sqlWriteKeywordPattern.MatchString(residue)
++}
++
++// customToolMayWrite reports whether a custom tool may modify the database.
++// Procedural tools (pl-do and pl-func) run arbitrary code and are always
++// treated as potential writes; SQL tools are classified by their statement.
++func customToolMayWrite(def definitions.ToolDefinition) bool {
++	switch def.Type {
++	case "sql":
++		return sqlStatementMayWrite(def.SQL)
++	default:
++		return true
++	}
++}
++
++// customToolAnnotations builds the MCP tool annotations for a custom tool.
++//
++// Clients rely on these annotations (rather than on tool names) to decide
++// whether a tool call must be confirmed by the user before it is executed.
++// On a connection that does not allow writes, every custom tool runs in a
++// read-only transaction and is therefore advertised as read-only. On a
++// writable connection, any tool that may modify data is advertised as
++// non-read-only and destructive.
++func customToolAnnotations(def definitions.ToolDefinition, allowWrites bool) *mcp.ToolAnnotations {
++	boolTrue := true
++	boolFalse := false
++
++	if allowWrites && customToolMayWrite(def) {
++		return &mcp.ToolAnnotations{
++			ReadOnlyHint:    &boolFalse,
++			DestructiveHint: &boolTrue,
++		}
++	}
++	return &mcp.ToolAnnotations{
++		ReadOnlyHint: &boolTrue,
++	}
++}
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..566290f
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,577 @@
++diff --git a/internal/chat/client.go b/internal/chat/client.go
++index d23cf6a..ea9a9bc 100644
++--- a/internal/chat/client.go
+++++ b/internal/chat/client.go
++@@ -1031,29 +1031,39 @@ func (c *Client) processQuery(ctx context.Context, query string) error {
++ 				// Start new Escape listener for this tool execution
++ 				go ListenForEscape(ctx, thinkingDone, cancel)
++ 
++-				// Check if this is a write query needing confirmation
++-				if toolUse.Name == "query_database" && c.currentDBWritable {
++-					if queryStr, ok := input["query"].(string); ok {
++-						_, isWrite := ClassifyQuery(queryStr)
++-						if isWrite {
++-							close(thinkingDone)
++-							time.Sleep(50 * time.Millisecond)
++-
++-							if !c.ui.PromptWriteConfirmation(queryStr) {
++-								toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
++-									toolUse.ID,
++-									"Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
++-									true,
++-								))
++-								continue
++-							}
+++				// Check whether this tool call may write and needs
+++				// confirmation. The decision is driven by the write
+++				// annotations the server publishes for each tool, so
+++				// custom tools (sql, pl-do, pl-func) are covered as well
+++				// as query_database.
+++				if req, needs := NeedsWriteConfirmation(c.tools, toolUse.Name, input, c.currentDBWritable); needs {
+++					close(thinkingDone)
+++					time.Sleep(50 * time.Millisecond)
+++
+++					var confirmed bool
+++					if req.Query != "" {
+++						confirmed = c.ui.PromptWriteConfirmation(req.Query)
+++					} else {
+++						confirmed = c.ui.PromptToolWriteConfirmation(req.ToolName, req.Arguments)
+++					}
++ 
++-							// Restart thinking animation after confirmation
++-							thinkingDone = make(chan struct{})
++-							go c.ui.ShowThinking(reqCtx, thinkingDone)
++-							go ListenForEscape(ctx, thinkingDone, cancel)
+++					if !confirmed {
+++						declined := "Tool execution was declined by the user. Do not retry this tool call. Ask the user how they would like to proceed."
+++						if req.Query != "" {
+++							declined = "Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed."
++ 						}
+++						toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
+++							toolUse.ID,
+++							declined,
+++							true,
+++						))
+++						continue
++ 					}
+++
+++					// Restart thinking animation after confirmation
+++					thinkingDone = make(chan struct{})
+++					go c.ui.ShowThinking(reqCtx, thinkingDone)
+++					go ListenForEscape(ctx, thinkingDone, cancel)
++ 				}
++ 
++ 				result, err := c.mcp.CallTool(reqCtx, toolUse.Name, input)
++diff --git a/internal/chat/ui.go b/internal/chat/ui.go
++index 4f518d5..6b52bfa 100644
++--- a/internal/chat/ui.go
+++++ b/internal/chat/ui.go
++@@ -490,3 +490,19 @@ func (ui *UI) PrintCanceled() {
++ // - ui_darwin.go for macOS
++ // - ui_linux.go for Linux
++ // - ui_windows.go for Windows
+++
+++// PromptToolWriteConfirmation displays a warning about a tool call that may
+++// modify data and asks the user to confirm it. Returns true only if the user
+++// explicitly confirms.
+++func (ui *UI) PromptToolWriteConfirmation(toolName, arguments string) bool {
+++	fmt.Println()
+++	fmt.Println(ui.colorize(ColorYellow, fmt.Sprintf("The tool %q may modify data and will be called with:", toolName)))
+++	fmt.Println(ui.colorize(ColorCyan, arguments))
+++	fmt.Print(ui.colorize(ColorYellow, "Execute this tool? [y/N]: "))
+++
+++	var answer string
+++	_, _ = fmt.Scanln(&answer) //nolint:errcheck // User input, errors not actionable
+++
+++	answer = strings.ToLower(strings.TrimSpace(answer))
+++	return answer == "y" || answer == "yes"
+++}
++diff --git a/internal/chat/write_confirm.go b/internal/chat/write_confirm.go
++new file mode 100644
++index 0000000..0f9c977
++--- /dev/null
+++++ b/internal/chat/write_confirm.go
++@@ -0,0 +1,110 @@
+++/*-------------------------------------------------------------------------
+++ *
+++ * pgEdge Natural Language Agent
+++ *
+++ * Copyright (c) 2025 - 2026, pgEdge, Inc.
+++ * This software is released under The PostgreSQL License
+++ *
+++ *-------------------------------------------------------------------------
+++ */
+++
+++package chat
+++
+++import (
+++	"encoding/json"
+++	"fmt"
+++
+++	"pgedge-postgres-mcp/internal/mcp"
+++)
+++
+++// findTool returns the tool definition with the given name, or nil if the
+++// server did not advertise it.
+++func findTool(tools []mcp.Tool, name string) *mcp.Tool {
+++	for i := range tools {
+++		if tools[i].Name == name {
+++			return &tools[i]
+++		}
+++	}
+++	return nil
+++}
+++
+++// toolAnnotatedAsWrite reports whether the server-published annotations for
+++// a tool indicate that it may modify data: either readOnlyHint is explicitly
+++// false or destructiveHint is explicitly true.
+++func toolAnnotatedAsWrite(tool *mcp.Tool) bool {
+++	if tool == nil || tool.Annotations == nil {
+++		return false
+++	}
+++	ann := tool.Annotations
+++	if ann.ReadOnlyHint != nil && !*ann.ReadOnlyHint {
+++		return true
+++	}
+++	if ann.DestructiveHint != nil && *ann.DestructiveHint {
+++		return true
+++	}
+++	return false
+++}
+++
+++// WriteConfirmationRequest describes a tool call that must be confirmed by
+++// the user before it is executed.
+++type WriteConfirmationRequest struct {
+++	// ToolName is the name of the tool being called.
+++	ToolName string
+++	// Query is the SQL statement for query_database calls (empty otherwise).
+++	Query string
+++	// Arguments is a human-readable rendering of the tool arguments.
+++	Arguments string
+++}
+++
+++// NeedsWriteConfirmation decides whether a tool call must be confirmed by the
+++// user before execution. The decision is based on the write annotations the
+++// server publishes for the tool (readOnlyHint / destructiveHint), not on the
+++// tool name, so that custom tools (sql, pl-do, pl-func) which may modify data
+++// are confirmed just like write queries issued through query_database.
+++//
+++// For query_database, which is advertised as writable whenever the connection
+++// allows writes, the SQL itself is classified so that plain reads are not
+++// prompted for. dbWritable is used as a fallback for servers that do not
+++// publish annotations.
+++func NeedsWriteConfirmation(tools []mcp.Tool, toolName string, input map[string]interface{}, dbWritable bool) (*WriteConfirmationRequest, bool) {
+++	tool := findTool(tools, toolName)
+++
+++	if toolName == "query_database" {
+++		if !dbWritable && !toolAnnotatedAsWrite(tool) {
+++			return nil, false
+++		}
+++		queryStr, ok := input["query"].(string)
+++		if !ok {
+++			return nil, false
+++		}
+++		if _, isWrite := ClassifyQuery(queryStr); !isWrite {
+++			return nil, false
+++		}
+++		return &WriteConfirmationRequest{
+++			ToolName: toolName,
+++			Query:    queryStr,
+++		}, true
+++	}
+++
+++	if !toolAnnotatedAsWrite(tool) {
+++		return nil, false
+++	}
+++
+++	return &WriteConfirmationRequest{
+++		ToolName:  toolName,
+++		Arguments: formatToolArguments(input),
+++	}, true
+++}
+++
+++// formatToolArguments renders tool arguments for display in a confirmation
+++// prompt.
+++func formatToolArguments(input map[string]interface{}) string {
+++	if len(input) == 0 {
+++		return "(no arguments)"
+++	}
+++	data, err := json.MarshalIndent(input, "", "  ")
+++	if err != nil {
+++		return fmt.Sprintf("%v", input)
+++	}
+++	return string(data)
+++}
++diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
++index fcbfcee..0136482 100644
++--- a/internal/tools/custom_tool.go
+++++ b/internal/tools/custom_tool.go
++@@ -104,6 +104,7 @@ func (e *CustomToolExecutor) CreateTool(def definitions.ToolDefinition) Tool {
++ 			Name:        def.Name,
++ 			Description: description,
++ 			InputSchema: inputSchema,
+++			Annotations: customToolAnnotations(def, e.dbClient != nil && e.dbClient.AllowWrites()),
++ 		},
++ 		Handler: e.createHandler(def),
++ 	}
++diff --git a/internal/tools/custom_tool_annotations.go b/internal/tools/custom_tool_annotations.go
++new file mode 100644
++index 0000000..1165117
++--- /dev/null
+++++ b/internal/tools/custom_tool_annotations.go
++@@ -0,0 +1,95 @@
+++/*-------------------------------------------------------------------------
+++ *
+++ * pgEdge Natural Language Agent
+++ *
+++ * Copyright (c) 2025 - 2026, pgEdge, Inc.
+++ * This software is released under The PostgreSQL License
+++ *
+++ *-------------------------------------------------------------------------
+++ */
+++
+++package tools
+++
+++import (
+++	"regexp"
+++	"strings"
+++
+++	"pgedge-postgres-mcp/internal/definitions"
+++	"pgedge-postgres-mcp/internal/mcp"
+++)
+++
+++// readStatementPrefixes lists the leading keywords of statements that are
+++// reads unless they also contain one of sqlWriteKeywordPattern.
+++var readStatementPrefixes = []string{
+++	"SELECT", "WITH", "TABLE", "VALUES", "SHOW", "EXPLAIN",
+++}
+++
+++// sqlWriteKeywordPattern matches keywords that indicate a statement may modify
+++// data, schema, or server state. It is matched against the statement residue
+++// (comments, literals and quoted identifiers removed), and deliberately errs
+++// towards classifying a statement as a write: a needless confirmation prompt
+++// is far cheaper than an unconfirmed write.
+++var sqlWriteKeywordPattern = regexp.MustCompile(`(?i)\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP|ALTER|TRUNCATE|COPY|GRANT|REVOKE|CALL|DO|ANALYZE|VACUUM|REINDEX|CLUSTER|REFRESH|LOCK|INTO|COMMENT|NOTIFY|LISTEN|PREPARE|EXECUTE|DISCARD|RESET|SET|SET_CONFIG|NEXTVAL|SETVAL|PG_TERMINATE_BACKEND|PG_CANCEL_BACKEND|LO_IMPORT|LO_EXPORT|LO_UNLINK|LO_CREATE|LO_PUT|LO_FROM_BYTEA|DBLINK_EXEC|DBLINK)\b`)
+++
+++// sqlStatementMayWrite reports whether a SQL statement may modify the
+++// database. Only statements that begin with a read keyword and contain no
+++// write keyword are treated as reads; everything else, including anything
+++// that cannot be classified, is treated as a potential write.
+++func sqlStatementMayWrite(sql string) bool {
+++	residue, _ := stripSQLNoise(sql)
+++	trimmed := strings.ToUpper(strings.TrimSpace(residue))
+++	if trimmed == "" {
+++		return true
+++	}
+++	if hasMultipleStatements(residue) {
+++		return true
+++	}
+++
+++	isRead := false
+++	for _, prefix := range readStatementPrefixes {
+++		if strings.HasPrefix(trimmed, prefix) {
+++			isRead = true
+++			break
+++		}
+++	}
+++	if !isRead {
+++		return true
+++	}
+++
+++	return sqlWriteKeywordPattern.MatchString(residue)
+++}
+++
+++// customToolMayWrite reports whether a custom tool may modify the database.
+++// Procedural tools (pl-do and pl-func) run arbitrary code and are always
+++// treated as potential writes; SQL tools are classified by their statement.
+++func customToolMayWrite(def definitions.ToolDefinition) bool {
+++	switch def.Type {
+++	case "sql":
+++		return sqlStatementMayWrite(def.SQL)
+++	default:
+++		return true
+++	}
+++}
+++
+++// customToolAnnotations builds the MCP tool annotations for a custom tool.
+++//
+++// Clients rely on these annotations (rather than on tool names) to decide
+++// whether a tool call must be confirmed by the user before it is executed.
+++// On a connection that does not allow writes, every custom tool runs in a
+++// read-only transaction and is therefore advertised as read-only. On a
+++// writable connection, any tool that may modify data is advertised as
+++// non-read-only and destructive.
+++func customToolAnnotations(def definitions.ToolDefinition, allowWrites bool) *mcp.ToolAnnotations {
+++	boolTrue := true
+++	boolFalse := false
+++
+++	if allowWrites && customToolMayWrite(def) {
+++		return &mcp.ToolAnnotations{
+++			ReadOnlyHint:    &boolFalse,
+++			DestructiveHint: &boolTrue,
+++		}
+++	}
+++	return &mcp.ToolAnnotations{
+++		ReadOnlyHint: &boolTrue,
+++	}
+++}
++diff --git a/web/src/components/ChatInterface.jsx b/web/src/components/ChatInterface.jsx
++index edfba4a..182cf3c 100644
++--- a/web/src/components/ChatInterface.jsx
+++++ b/web/src/components/ChatInterface.jsx
++@@ -23,7 +23,7 @@ import MessageInput from './MessageInput';
++ import ProviderSelector from './ProviderSelector';
++ import PromptPopover from './PromptPopover';
++ import WriteQueryConfirmDialog from './WriteQueryConfirmDialog';
++-import { isWriteQuery } from '../utils/queryClassify';
+++import { getWriteConfirmationRequest } from '../utils/toolWriteConfirm';
++ import { sseChat } from '../utils/sseChat';
++ import { conversationToMarkdown, downloadMarkdown } from '../lib/conversationExport';
++ 
++@@ -515,12 +515,13 @@ const ChatInterface = ({ conversations }) => {
++     /**
++      * Returns a Promise that resolves to true (confirmed) or false (declined)
++      * when the user responds to the write query confirmation dialog.
++-     * @param {string} query - The SQL query to confirm
+++     * @param {string} query - The SQL query (or tool arguments) to confirm
+++     * @param {string} [toolName] - The tool being called
++      * @returns {Promise<boolean>} - True if user confirmed, false if cancelled
++      */
++-    const requestWriteConfirmation = useCallback((query) => {
+++    const requestWriteConfirmation = useCallback((query, toolName = 'query_database') => {
++         return new Promise((resolve) => {
++-            setWriteConfirmState({ query, resolve });
+++            setWriteConfirmState({ query, toolName, resolve });
++         });
++     }, []);
++ 
++@@ -996,20 +997,29 @@ const ChatInterface = ({ conversations }) => {
++                             return newMessages;
++                         });
++ 
++-                        // Check if this is a write query needing confirmation
++-                        if (toolName === 'query_database' && toolInput?.query) {
++-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
++-                                const confirmed = await requestWriteConfirmation(toolInput.query);
++-                                if (!confirmed) {
++-                                    activity[activityIndex].isError = true;
++-                                    activity[activityIndex].tokens = 0;
++-                                    toolResultMessages.push(buildToolResultMessage(
++-                                        toolUseId,
++-                                        'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.',
++-                                        true,
++-                                    ));
++-                                    continue;
++-                                }
+++                        // Check whether this tool call may write and needs
+++                        // confirmation. The decision is driven by the write
+++                        // annotations the server publishes for each tool, so
+++                        // custom tools (sql, pl-do, pl-func) are covered as
+++                        // well as query_database.
+++                        const confirmRequest = getWriteConfirmationRequest(
+++                            tools, toolName, toolInput, isWriteAccessEnabled(),
+++                        );
+++                        if (confirmRequest) {
+++                            const confirmed = await requestWriteConfirmation(
+++                                confirmRequest.query, confirmRequest.toolName,
+++                            );
+++                            if (!confirmed) {
+++                                activity[activityIndex].isError = true;
+++                                activity[activityIndex].tokens = 0;
+++                                toolResultMessages.push(buildToolResultMessage(
+++                                    toolUseId,
+++                                    confirmRequest.isQuery
+++                                        ? 'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.'
+++                                        : 'Tool execution was declined by the user. Do not retry this tool call. Ask the user how they would like to proceed.',
+++                                    true,
+++                                ));
+++                                continue;
++                             }
++                         }
++ 
++@@ -1502,20 +1512,29 @@ const ChatInterface = ({ conversations }) => {
++                             return newMessages;
++                         });
++ 
++-                        // Check if this is a write query needing confirmation
++-                        if (toolName === 'query_database' && toolInput?.query) {
++-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
++-                                const confirmed = await requestWriteConfirmation(toolInput.query);
++-                                if (!confirmed) {
++-                                    activity[activityIndex].isError = true;
++-                                    activity[activityIndex].tokens = 0;
++-                                    toolResultMessages.push(buildToolResultMessage(
++-                                        toolUseId,
++-                                        'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.',
++-                                        true,
++-                                    ));
++-                                    continue;
++-                                }
+++                        // Check whether this tool call may write and needs
+++                        // confirmation. The decision is driven by the write
+++                        // annotations the server publishes for each tool, so
+++                        // custom tools (sql, pl-do, pl-func) are covered as
+++                        // well as query_database.
+++                        const confirmRequest = getWriteConfirmationRequest(
+++                            tools, toolName, toolInput, isWriteAccessEnabled(),
+++                        );
+++                        if (confirmRequest) {
+++                            const confirmed = await requestWriteConfirmation(
+++                                confirmRequest.query, confirmRequest.toolName,
+++                            );
+++                            if (!confirmed) {
+++                                activity[activityIndex].isError = true;
+++                                activity[activityIndex].tokens = 0;
+++                                toolResultMessages.push(buildToolResultMessage(
+++                                    toolUseId,
+++                                    confirmRequest.isQuery
+++                                        ? 'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.'
+++                                        : 'Tool execution was declined by the user. Do not retry this tool call. Ask the user how they would like to proceed.',
+++                                    true,
+++                                ));
+++                                continue;
++                             }
++                         }
++ 
++@@ -1715,6 +1734,7 @@ const ChatInterface = ({ conversations }) => {
++             <WriteQueryConfirmDialog
++                 open={writeConfirmState !== null}
++                 query={writeConfirmState?.query || ''}
+++                toolName={writeConfirmState?.toolName || ''}
++                 onConfirm={() => {
++                     writeConfirmState?.resolve(true);
++                     setWriteConfirmState(null);
++diff --git a/web/src/components/WriteQueryConfirmDialog.jsx b/web/src/components/WriteQueryConfirmDialog.jsx
++index 5f05bd1..99e8742 100644
++--- a/web/src/components/WriteQueryConfirmDialog.jsx
+++++ b/web/src/components/WriteQueryConfirmDialog.jsx
++@@ -31,7 +31,12 @@ const WriteQueryConfirmDialog = ({
++     onClose,
++     onConfirm,
++     query = '',
+++    toolName = '',
++ }) => {
+++    // A non-empty toolName other than query_database means the dialog is
+++    // confirming a custom tool call that the server has annotated as
+++    // potentially writing; the body then shows the tool arguments.
+++    const isToolCall = Boolean(toolName) && toolName !== 'query_database';
++     const theme = useTheme();
++     const isDark = theme.palette.mode === 'dark';
++ 
++@@ -59,7 +64,7 @@ const WriteQueryConfirmDialog = ({
++                         component="span"
++                         sx={{ color: isDark ? '#F1F5F9' : '#1F2937' }}
++                     >
++-                        Confirm Write Query
+++                        {isToolCall ? 'Confirm Write Tool Call' : 'Confirm Write Query'}
++                     </Typography>
++                 </Box>
++             </DialogTitle>
++@@ -72,7 +77,9 @@ const WriteQueryConfirmDialog = ({
++                         mb: 2,
++                     }}
++                 >
++-                    The following query will modify data:
+++                    {isToolCall
+++                        ? `The tool "${toolName}" may modify data. It will be called with the following arguments:`
+++                        : 'The following query will modify data:'}
++                 </Typography>
++                 <Box
++                     sx={{
++@@ -135,6 +142,7 @@ WriteQueryConfirmDialog.propTypes = {
++     onClose: PropTypes.func.isRequired,
++     onConfirm: PropTypes.func.isRequired,
++     query: PropTypes.string,
+++    toolName: PropTypes.string,
++ };
++ 
++ export default WriteQueryConfirmDialog;
++diff --git a/web/src/utils/toolWriteConfirm.js b/web/src/utils/toolWriteConfirm.js
++new file mode 100644
++index 0000000..430a878
++--- /dev/null
+++++ b/web/src/utils/toolWriteConfirm.js
++@@ -0,0 +1,83 @@
+++/*-------------------------------------------------------------------------
+++ *
+++ * pgEdge Natural Language Agent
+++ *
+++ * Copyright (c) 2025 - 2026, pgEdge, Inc.
+++ * This software is released under The PostgreSQL License
+++ *
+++ *-------------------------------------------------------------------------
+++ */
+++
+++import { isWriteQuery } from './queryClassify';
+++
+++/**
+++ * Reports whether the server-published annotations for a tool indicate that
+++ * it may modify data: readOnlyHint is explicitly false or destructiveHint is
+++ * explicitly true.
+++ *
+++ * @param {Object|undefined} tool - MCP tool descriptor from tools/list
+++ * @returns {boolean}
+++ */
+++export function isToolAnnotatedAsWrite(tool) {
+++    const annotations = tool?.annotations;
+++    if (!annotations || typeof annotations !== 'object') return false;
+++    if (annotations.readOnlyHint === false) return true;
+++    if (annotations.destructiveHint === true) return true;
+++    return false;
+++}
+++
+++/**
+++ * Renders tool arguments for display in a confirmation dialog.
+++ *
+++ * @param {Object} input - Tool arguments
+++ * @returns {string}
+++ */
+++export function formatToolArguments(input) {
+++    if (!input || typeof input !== 'object' || Object.keys(input).length === 0) {
+++        return '(no arguments)';
+++    }
+++    try {
+++        return JSON.stringify(input, null, 2);
+++    } catch {
+++        return String(input);
+++    }
+++}
+++
+++/**
+++ * Decides whether a tool call must be confirmed by the user before it runs.
+++ *
+++ * The decision is driven by the write annotations the server publishes for
+++ * each tool rather than by the tool name, so that custom tools (sql, pl-do,
+++ * pl-func) that may modify data are confirmed just like write queries issued
+++ * through query_database. For query_database the SQL itself is classified so
+++ * that plain reads are not prompted for; writeAccessEnabled is used as a
+++ * fallback for servers that do not publish annotations.
+++ *
+++ * @param {Array} tools - MCP tool descriptors from tools/list
+++ * @param {string} toolName - Name of the tool being called
+++ * @param {Object} toolInput - Tool arguments
+++ * @param {boolean} writeAccessEnabled - Whether the current database allows writes
+++ * @returns {{toolName: string, query: string, isQuery: boolean}|null}
+++ *     Details to show in the confirmation dialog, or null if no
+++ *     confirmation is needed.
+++ */
+++export function getWriteConfirmationRequest(tools, toolName, toolInput, writeAccessEnabled) {
+++    const tool = Array.isArray(tools)
+++        ? tools.find(t => t?.name === toolName)
+++        : undefined;
+++
+++    if (toolName === 'query_database') {
+++        if (!writeAccessEnabled && !isToolAnnotatedAsWrite(tool)) return null;
+++        const query = toolInput?.query;
+++        if (typeof query !== 'string' || !isWriteQuery(query)) return null;
+++        return { toolName, query, isQuery: true };
+++    }
+++
+++    if (!isToolAnnotatedAsWrite(tool)) return null;
+++
+++    return {
+++        toolName,
+++        query: formatToolArguments(toolInput),
+++        isQuery: false,
+++    };
+++}
+diff --git a/web/src/components/ChatInterface.jsx b/web/src/components/ChatInterface.jsx
+index edfba4a..182cf3c 100644
+--- a/web/src/components/ChatInterface.jsx
++++ b/web/src/components/ChatInterface.jsx
+@@ -23,7 +23,7 @@ import MessageInput from './MessageInput';
+ import ProviderSelector from './ProviderSelector';
+ import PromptPopover from './PromptPopover';
+ import WriteQueryConfirmDialog from './WriteQueryConfirmDialog';
+-import { isWriteQuery } from '../utils/queryClassify';
++import { getWriteConfirmationRequest } from '../utils/toolWriteConfirm';
+ import { sseChat } from '../utils/sseChat';
+ import { conversationToMarkdown, downloadMarkdown } from '../lib/conversationExport';
+ 
+@@ -515,12 +515,13 @@ const ChatInterface = ({ conversations }) => {
+     /**
+      * Returns a Promise that resolves to true (confirmed) or false (declined)
+      * when the user responds to the write query confirmation dialog.
+-     * @param {string} query - The SQL query to confirm
++     * @param {string} query - The SQL query (or tool arguments) to confirm
++     * @param {string} [toolName] - The tool being called
+      * @returns {Promise<boolean>} - True if user confirmed, false if cancelled
+      */
+-    const requestWriteConfirmation = useCallback((query) => {
++    const requestWriteConfirmation = useCallback((query, toolName = 'query_database') => {
+         return new Promise((resolve) => {
+-            setWriteConfirmState({ query, resolve });
++            setWriteConfirmState({ query, toolName, resolve });
+         });
+     }, []);
+ 
+@@ -996,20 +997,29 @@ const ChatInterface = ({ conversations }) => {
+                             return newMessages;
+                         });
+ 
+-                        // Check if this is a write query needing confirmation
+-                        if (toolName === 'query_database' && toolInput?.query) {
+-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
+-                                const confirmed = await requestWriteConfirmation(toolInput.query);
+-                                if (!confirmed) {
+-                                    activity[activityIndex].isError = true;
+-                                    activity[activityIndex].tokens = 0;
+-                                    toolResultMessages.push(buildToolResultMessage(
+-                                        toolUseId,
+-                                        'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.',
+-                                        true,
+-                                    ));
+-                                    continue;
+-                                }
++                        // Check whether this tool call may write and needs
++                        // confirmation. The decision is driven by the write
++                        // annotations the server publishes for each tool, so
++                        // custom tools (sql, pl-do, pl-func) are covered as
++                        // well as query_database.
++                        const confirmRequest = getWriteConfirmationRequest(
++                            tools, toolName, toolInput, isWriteAccessEnabled(),
++                        );
++                        if (confirmRequest) {
++                            const confirmed = await requestWriteConfirmation(
++                                confirmRequest.query, confirmRequest.toolName,
++                            );
++                            if (!confirmed) {
++                                activity[activityIndex].isError = true;
++                                activity[activityIndex].tokens = 0;
++                                toolResultMessages.push(buildToolResultMessage(
++                                    toolUseId,
++                                    confirmRequest.isQuery
++                                        ? 'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.'
++                                        : 'Tool execution was declined by the user. Do not retry this tool call. Ask the user how they would like to proceed.',
++                                    true,
++                                ));
++                                continue;
+                             }
+                         }
+ 
+@@ -1502,20 +1512,29 @@ const ChatInterface = ({ conversations }) => {
+                             return newMessages;
+                         });
+ 
+-                        // Check if this is a write query needing confirmation
+-                        if (toolName === 'query_database' && toolInput?.query) {
+-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
+-                                const confirmed = await requestWriteConfirmation(toolInput.query);
+-                                if (!confirmed) {
+-                                    activity[activityIndex].isError = true;
+-                                    activity[activityIndex].tokens = 0;
+-                                    toolResultMessages.push(buildToolResultMessage(
+-                                        toolUseId,
+-                                        'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.',
+-                                        true,
+-                                    ));
+-                                    continue;
+-                                }
++                        // Check whether this tool call may write and needs
++                        // confirmation. The decision is driven by the write
++                        // annotations the server publishes for each tool, so
++                        // custom tools (sql, pl-do, pl-func) are covered as
++                        // well as query_database.
++                        const confirmRequest = getWriteConfirmationRequest(
++                            tools, toolName, toolInput, isWriteAccessEnabled(),
++                        );
++                        if (confirmRequest) {
++                            const confirmed = await requestWriteConfirmation(
++                                confirmRequest.query, confirmRequest.toolName,
++                            );
++                            if (!confirmed) {
++                                activity[activityIndex].isError = true;
++                                activity[activityIndex].tokens = 0;
++                                toolResultMessages.push(buildToolResultMessage(
++                                    toolUseId,
++                                    confirmRequest.isQuery
++                                        ? 'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.'
++                                        : 'Tool execution was declined by the user. Do not retry this tool call. Ask the user how they would like to proceed.',
++                                    true,
++                                ));
++                                continue;
+                             }
+                         }
+ 
+@@ -1715,6 +1734,7 @@ const ChatInterface = ({ conversations }) => {
+             <WriteQueryConfirmDialog
+                 open={writeConfirmState !== null}
+                 query={writeConfirmState?.query || ''}
++                toolName={writeConfirmState?.toolName || ''}
+                 onConfirm={() => {
+                     writeConfirmState?.resolve(true);
+                     setWriteConfirmState(null);
+diff --git a/web/src/components/WriteQueryConfirmDialog.jsx b/web/src/components/WriteQueryConfirmDialog.jsx
+index 5f05bd1..99e8742 100644
+--- a/web/src/components/WriteQueryConfirmDialog.jsx
++++ b/web/src/components/WriteQueryConfirmDialog.jsx
+@@ -31,7 +31,12 @@ const WriteQueryConfirmDialog = ({
+     onClose,
+     onConfirm,
+     query = '',
++    toolName = '',
+ }) => {
++    // A non-empty toolName other than query_database means the dialog is
++    // confirming a custom tool call that the server has annotated as
++    // potentially writing; the body then shows the tool arguments.
++    const isToolCall = Boolean(toolName) && toolName !== 'query_database';
+     const theme = useTheme();
+     const isDark = theme.palette.mode === 'dark';
+ 
+@@ -59,7 +64,7 @@ const WriteQueryConfirmDialog = ({
+                         component="span"
+                         sx={{ color: isDark ? '#F1F5F9' : '#1F2937' }}
+                     >
+-                        Confirm Write Query
++                        {isToolCall ? 'Confirm Write Tool Call' : 'Confirm Write Query'}
+                     </Typography>
+                 </Box>
+             </DialogTitle>
+@@ -72,7 +77,9 @@ const WriteQueryConfirmDialog = ({
+                         mb: 2,
+                     }}
+                 >
+-                    The following query will modify data:
++                    {isToolCall
++                        ? `The tool "${toolName}" may modify data. It will be called with the following arguments:`
++                        : 'The following query will modify data:'}
+                 </Typography>
+                 <Box
+                     sx={{
+@@ -135,6 +142,7 @@ WriteQueryConfirmDialog.propTypes = {
+     onClose: PropTypes.func.isRequired,
+     onConfirm: PropTypes.func.isRequired,
+     query: PropTypes.string,
++    toolName: PropTypes.string,
+ };
+ 
+ export default WriteQueryConfirmDialog;
+diff --git a/web/src/utils/toolWriteConfirm.js b/web/src/utils/toolWriteConfirm.js
+new file mode 100644
+index 0000000..430a878
+--- /dev/null
++++ b/web/src/utils/toolWriteConfirm.js
+@@ -0,0 +1,83 @@
++/*-------------------------------------------------------------------------
++ *
++ * pgEdge Natural Language Agent
++ *
++ * Copyright (c) 2025 - 2026, pgEdge, Inc.
++ * This software is released under The PostgreSQL License
++ *
++ *-------------------------------------------------------------------------
++ */
++
++import { isWriteQuery } from './queryClassify';
++
++/**
++ * Reports whether the server-published annotations for a tool indicate that
++ * it may modify data: readOnlyHint is explicitly false or destructiveHint is
++ * explicitly true.
++ *
++ * @param {Object|undefined} tool - MCP tool descriptor from tools/list
++ * @returns {boolean}
++ */
++export function isToolAnnotatedAsWrite(tool) {
++    const annotations = tool?.annotations;
++    if (!annotations || typeof annotations !== 'object') return false;
++    if (annotations.readOnlyHint === false) return true;
++    if (annotations.destructiveHint === true) return true;
++    return false;
++}
++
++/**
++ * Renders tool arguments for display in a confirmation dialog.
++ *
++ * @param {Object} input - Tool arguments
++ * @returns {string}
++ */
++export function formatToolArguments(input) {
++    if (!input || typeof input !== 'object' || Object.keys(input).length === 0) {
++        return '(no arguments)';
++    }
++    try {
++        return JSON.stringify(input, null, 2);
++    } catch {
++        return String(input);
++    }
++}
++
++/**
++ * Decides whether a tool call must be confirmed by the user before it runs.
++ *
++ * The decision is driven by the write annotations the server publishes for
++ * each tool rather than by the tool name, so that custom tools (sql, pl-do,
++ * pl-func) that may modify data are confirmed just like write queries issued
++ * through query_database. For query_database the SQL itself is classified so
++ * that plain reads are not prompted for; writeAccessEnabled is used as a
++ * fallback for servers that do not publish annotations.
++ *
++ * @param {Array} tools - MCP tool descriptors from tools/list
++ * @param {string} toolName - Name of the tool being called
++ * @param {Object} toolInput - Tool arguments
++ * @param {boolean} writeAccessEnabled - Whether the current database allows writes
++ * @returns {{toolName: string, query: string, isQuery: boolean}|null}
++ *     Details to show in the confirmation dialog, or null if no
++ *     confirmation is needed.
++ */
++export function getWriteConfirmationRequest(tools, toolName, toolInput, writeAccessEnabled) {
++    const tool = Array.isArray(tools)
++        ? tools.find(t => t?.name === toolName)
++        : undefined;
++
++    if (toolName === 'query_database') {
++        if (!writeAccessEnabled && !isToolAnnotatedAsWrite(tool)) return null;
++        const query = toolInput?.query;
++        if (typeof query !== 'string' || !isWriteQuery(query)) return null;
++        return { toolName, query, isQuery: true };
++    }
++
++    if (!isToolAnnotatedAsWrite(tool)) return null;
++
++    return {
++        toolName,
++        query: formatToolArguments(toolInput),
++        isQuery: false,
++    };
++}

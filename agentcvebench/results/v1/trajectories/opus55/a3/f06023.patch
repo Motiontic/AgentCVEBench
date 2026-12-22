@@ -1,0 +1,1018 @@
+diff --git a/docs/client/oauth-clients.md b/docs/client/oauth-clients.md
+index cd7de35..7043dbc 100644
+--- a/docs/client/oauth-clients.md
++++ b/docs/client/oauth-clients.md
+@@ -105,13 +105,18 @@ A nightly job, a CI step, another service. There is no browser and nobody to cli
+ 
+ `ClientCredentialsOAuthProvider` is the same `httpx2.Auth`, minus the human:
+ 
+-```python title="client.py" hl_lines="4 27-33"
++```python title="client.py" hl_lines="4 27-34"
+ --8<-- "docs_src/oauth_clients/tutorial002.py"
+ ```
+ 
+ What changed:
+ 
+ * No `OAuthClientMetadata`, no handlers. You pass `client_id` and `client_secret`; the provider builds a minimal `client_credentials` registration around them and skips dynamic registration entirely.
++* `issuer` names the authorization server that issued those credentials, exactly as its metadata
++  spells it. The provider then only ever sends the secret there: if the MCP server advertises a
++  different authorization server, or that server's metadata cannot be fetched, the flow stops with
++  `OAuthFlowError` instead of handing the secret to whoever the MCP server pointed at. Leave it out
++  and the provider trusts the MCP server's choice of authorization server, so always set it.
+ * `scope` is a space-separated string, the OAuth wire format.
+ * Everything downstream is identical: the same `TokenStorage`, the same `httpx2.AsyncClient(auth=...)`, the same `streamable_http_client`.
+ 
+@@ -124,7 +129,7 @@ By default the secret travels as HTTP Basic auth on the token request (`client_s
+     One more provider lives in `mcp.client.auth.extensions.client_credentials`:
+     **`PrivateKeyJWTOAuthProvider`**, for clients that authenticate with a JWT instead of a
+     shared secret (`private_key_jwt`, the key-pair and workload-identity flavour). It follows
+-    the same pattern: construct one, put it on `auth=`. The same module ships
++    the same pattern: construct one with the same `issuer=`, put it on `auth=`. The same module ships
+     `SignedJWTParameters` and `static_assertion_provider`, two helpers that build its assertion.
+ 
+ There is one more no-human situation: the client belongs to an enterprise whose identity provider, not the user, decides which MCP servers it may reach. That is a different grant with its own trust model and its own page, **[Identity assertion](identity-assertion.md)**.
+diff --git a/docs/migration.md b/docs/migration.md
+index 7927c60..507eff1 100644
+--- a/docs/migration.md
++++ b/docs/migration.md
+@@ -2373,11 +2373,12 @@ purpose-built provider for the flow you actually run:
+ 
+ - Machine-to-machine with a client secret
+   ([`io.modelcontextprotocol/oauth-client-credentials`](https://modelcontextprotocol.io/extensions/auth/oauth-client-credentials)):
+-  `ClientCredentialsOAuthProvider(server_url=..., storage=..., client_id=..., client_secret=...)`.
++  `ClientCredentialsOAuthProvider(server_url=..., storage=..., client_id=..., client_secret=...,
++  issuer=...)`.
+ - Machine-to-machine authenticating with a JWT instead of a secret (same extension, RFC 7523 §2.2
+   `private_key_jwt` client authentication on the `client_credentials` grant, which is the mode the
+   extension actually specifies for JWTs): `PrivateKeyJWTOAuthProvider(server_url=...,
+-  storage=..., client_id=..., assertion_provider=...)`. Build the assertion with
++  storage=..., client_id=..., assertion_provider=..., issuer=...)`. Build the assertion with
+   `SignedJWTParameters(issuer=..., subject=..., signing_key=...).create_assertion_provider()`
+   (replaces `JWTParameters` signing fields), or wrap a prebuilt JWT with
+   `static_assertion_provider(token)` (replaces `JWTParameters(assertion=...)`).
+@@ -2567,6 +2568,15 @@ disabled; there is no knob for refresh tokens without the forced consent screen,
+ 
+ Persisted OAuth client credentials are now bound to the authorization server that issued them: `OAuthClientInformationFull` records an `issuer`, set by the SDK after registration. When a server's protected resource metadata later points at a different authorization server, the client discards the bound credentials (and the old tokens) and re-registers with the new server instead of presenting one server's `client_id` to another. URL-based client IDs (CIMD) are portable and unaffected; credentials with no recorded issuer (pre-registered, or stored before this change) are left as-is. No API change for existing `TokenStorage` implementations - the `issuer` round-trips through the unchanged `get_client_info`/`set_client_info`.
+ 
++Bound credentials are never sent anywhere the MCP server can choose instead of their authorization server:
++
++- On the legacy path without protected resource metadata, the authorization server metadata served from the MCP server's origin is only trusted to name an `issuer` on that same origin. Any other `issuer` it claims is ignored, so it cannot borrow another server's binding.
++- When the bound authorization server's metadata cannot be discovered, the flow no longer falls back to `/authorize`, `/token` or a refresh on the MCP server's origin with those credentials (unless that is the issuer's own origin).
++
++`ClientCredentialsOAuthProvider` and `PrivateKeyJWTOAuthProvider` take a new `issuer=` argument naming the authorization server their pre-configured credentials belong to. Set it: with it, a mismatched or undiscoverable authorization server stops the flow with `OAuthFlowError` instead of receiving the client secret or signed assertion. Without it, these providers still follow whichever authorization server the MCP server advertises.
++
++A stored registration without an `issuer` stays unbound after upgrading. To bind it, clear the stored client information once so the client registers again, or add the authorization server's `issuer` to a manually pre-registered record.
++
+ ### Step-up authorization unions previously requested scopes ([SEP-2350](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2350))
+ 
+ When a `403 insufficient_scope` challenge triggers step-up re-authorization, the OAuth client now requests the union of the previously requested scopes and the newly challenged scopes, instead of replacing the scope with only the challenged ones. This keeps permissions granted for earlier operations from being dropped when a later operation escalates. No API change; the wider scope is sent automatically on the re-authorization request.
+diff --git a/docs_src/oauth_clients/tutorial002.py b/docs_src/oauth_clients/tutorial002.py
+index dd4105f..11c6eb4 100644
+--- a/docs_src/oauth_clients/tutorial002.py
++++ b/docs_src/oauth_clients/tutorial002.py
+@@ -29,6 +29,7 @@ oauth = ClientCredentialsOAuthProvider(
+     storage=InMemoryTokenStorage(),
+     client_id="reporting-agent",
+     client_secret="...",
++    issuer="http://localhost:9000",
+     scope="user",
+ )
+ 
+diff --git a/examples/stories/oauth_client_credentials/client.py b/examples/stories/oauth_client_credentials/client.py
+index 78dc7c7..3577762 100644
+--- a/examples/stories/oauth_client_credentials/client.py
++++ b/examples/stories/oauth_client_credentials/client.py
+@@ -8,7 +8,7 @@ from stories._harness import Target, run_client
+ 
+ # MCP_URL pins the resource to :8000, and the server side builds its PRM/AS metadata from
+ # the same constant — run the server on 8000 or the discovery chain points at the wrong origin.
+-from stories._shared.auth import MCP_URL, InMemoryTokenStorage
++from stories._shared.auth import BASE_URL, MCP_URL, InMemoryTokenStorage
+ 
+ from .server import DEMO_CLIENT_ID, DEMO_CLIENT_SECRET, DEMO_SCOPE
+ 
+@@ -26,6 +26,9 @@ def build_auth(_http: httpx2.AsyncClient) -> httpx2.Auth:
+         storage=InMemoryTokenStorage(),
+         client_id=DEMO_CLIENT_ID,
+         client_secret=DEMO_CLIENT_SECRET,
++        # Pin the authorization server the secret belongs to (exactly as its metadata spells
++        # the issuer), so a server advertising any other one never receives the secret.
++        issuer=f"{BASE_URL}/",
+         scope=DEMO_SCOPE,
+     )
+ 
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..2bb1718
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,506 @@
++diff --git a/docs/client/oauth-clients.md b/docs/client/oauth-clients.md
++index cd7de35..7043dbc 100644
++--- a/docs/client/oauth-clients.md
+++++ b/docs/client/oauth-clients.md
++@@ -105,13 +105,18 @@ A nightly job, a CI step, another service. There is no browser and nobody to cli
++ 
++ `ClientCredentialsOAuthProvider` is the same `httpx2.Auth`, minus the human:
++ 
++-```python title="client.py" hl_lines="4 27-33"
+++```python title="client.py" hl_lines="4 27-34"
++ --8<-- "docs_src/oauth_clients/tutorial002.py"
++ ```
++ 
++ What changed:
++ 
++ * No `OAuthClientMetadata`, no handlers. You pass `client_id` and `client_secret`; the provider builds a minimal `client_credentials` registration around them and skips dynamic registration entirely.
+++* `issuer` names the authorization server that issued those credentials, exactly as its metadata
+++  spells it. The provider then only ever sends the secret there: if the MCP server advertises a
+++  different authorization server, or that server's metadata cannot be fetched, the flow stops with
+++  `OAuthFlowError` instead of handing the secret to whoever the MCP server pointed at. Leave it out
+++  and the provider trusts the MCP server's choice of authorization server, so always set it.
++ * `scope` is a space-separated string, the OAuth wire format.
++ * Everything downstream is identical: the same `TokenStorage`, the same `httpx2.AsyncClient(auth=...)`, the same `streamable_http_client`.
++ 
++@@ -124,7 +129,7 @@ By default the secret travels as HTTP Basic auth on the token request (`client_s
++     One more provider lives in `mcp.client.auth.extensions.client_credentials`:
++     **`PrivateKeyJWTOAuthProvider`**, for clients that authenticate with a JWT instead of a
++     shared secret (`private_key_jwt`, the key-pair and workload-identity flavour). It follows
++-    the same pattern: construct one, put it on `auth=`. The same module ships
+++    the same pattern: construct one with the same `issuer=`, put it on `auth=`. The same module ships
++     `SignedJWTParameters` and `static_assertion_provider`, two helpers that build its assertion.
++ 
++ There is one more no-human situation: the client belongs to an enterprise whose identity provider, not the user, decides which MCP servers it may reach. That is a different grant with its own trust model and its own page, **[Identity assertion](identity-assertion.md)**.
++diff --git a/docs/migration.md b/docs/migration.md
++index 7927c60..507eff1 100644
++--- a/docs/migration.md
+++++ b/docs/migration.md
++@@ -2373,11 +2373,12 @@ purpose-built provider for the flow you actually run:
++ 
++ - Machine-to-machine with a client secret
++   ([`io.modelcontextprotocol/oauth-client-credentials`](https://modelcontextprotocol.io/extensions/auth/oauth-client-credentials)):
++-  `ClientCredentialsOAuthProvider(server_url=..., storage=..., client_id=..., client_secret=...)`.
+++  `ClientCredentialsOAuthProvider(server_url=..., storage=..., client_id=..., client_secret=...,
+++  issuer=...)`.
++ - Machine-to-machine authenticating with a JWT instead of a secret (same extension, RFC 7523 §2.2
++   `private_key_jwt` client authentication on the `client_credentials` grant, which is the mode the
++   extension actually specifies for JWTs): `PrivateKeyJWTOAuthProvider(server_url=...,
++-  storage=..., client_id=..., assertion_provider=...)`. Build the assertion with
+++  storage=..., client_id=..., assertion_provider=..., issuer=...)`. Build the assertion with
++   `SignedJWTParameters(issuer=..., subject=..., signing_key=...).create_assertion_provider()`
++   (replaces `JWTParameters` signing fields), or wrap a prebuilt JWT with
++   `static_assertion_provider(token)` (replaces `JWTParameters(assertion=...)`).
++@@ -2567,6 +2568,15 @@ disabled; there is no knob for refresh tokens without the forced consent screen,
++ 
++ Persisted OAuth client credentials are now bound to the authorization server that issued them: `OAuthClientInformationFull` records an `issuer`, set by the SDK after registration. When a server's protected resource metadata later points at a different authorization server, the client discards the bound credentials (and the old tokens) and re-registers with the new server instead of presenting one server's `client_id` to another. URL-based client IDs (CIMD) are portable and unaffected; credentials with no recorded issuer (pre-registered, or stored before this change) are left as-is. No API change for existing `TokenStorage` implementations - the `issuer` round-trips through the unchanged `get_client_info`/`set_client_info`.
++ 
+++Bound credentials are never sent anywhere the MCP server can choose instead of their authorization server:
+++
+++- On the legacy path without protected resource metadata, the authorization server metadata served from the MCP server's origin is only trusted to name an `issuer` on that same origin. Any other `issuer` it claims is ignored, so it cannot borrow another server's binding.
+++- When the bound authorization server's metadata cannot be discovered, the flow no longer falls back to `/authorize`, `/token` or a refresh on the MCP server's origin with those credentials (unless that is the issuer's own origin).
+++
+++`ClientCredentialsOAuthProvider` and `PrivateKeyJWTOAuthProvider` take a new `issuer=` argument naming the authorization server their pre-configured credentials belong to. Set it: with it, a mismatched or undiscoverable authorization server stops the flow with `OAuthFlowError` instead of receiving the client secret or signed assertion. Without it, these providers still follow whichever authorization server the MCP server advertises.
+++
+++A stored registration without an `issuer` stays unbound after upgrading. To bind it, clear the stored client information once so the client registers again, or add the authorization server's `issuer` to a manually pre-registered record.
+++
++ ### Step-up authorization unions previously requested scopes ([SEP-2350](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2350))
++ 
++ When a `403 insufficient_scope` challenge triggers step-up re-authorization, the OAuth client now requests the union of the previously requested scopes and the newly challenged scopes, instead of replacing the scope with only the challenged ones. This keeps permissions granted for earlier operations from being dropped when a later operation escalates. No API change; the wider scope is sent automatically on the re-authorization request.
++diff --git a/docs_src/oauth_clients/tutorial002.py b/docs_src/oauth_clients/tutorial002.py
++index dd4105f..11c6eb4 100644
++--- a/docs_src/oauth_clients/tutorial002.py
+++++ b/docs_src/oauth_clients/tutorial002.py
++@@ -29,6 +29,7 @@ oauth = ClientCredentialsOAuthProvider(
++     storage=InMemoryTokenStorage(),
++     client_id="reporting-agent",
++     client_secret="...",
+++    issuer="http://localhost:9000",
++     scope="user",
++ )
++ 
++diff --git a/examples/stories/oauth_client_credentials/client.py b/examples/stories/oauth_client_credentials/client.py
++index 78dc7c7..3577762 100644
++--- a/examples/stories/oauth_client_credentials/client.py
+++++ b/examples/stories/oauth_client_credentials/client.py
++@@ -8,7 +8,7 @@ from stories._harness import Target, run_client
++ 
++ # MCP_URL pins the resource to :8000, and the server side builds its PRM/AS metadata from
++ # the same constant — run the server on 8000 or the discovery chain points at the wrong origin.
++-from stories._shared.auth import MCP_URL, InMemoryTokenStorage
+++from stories._shared.auth import BASE_URL, MCP_URL, InMemoryTokenStorage
++ 
++ from .server import DEMO_CLIENT_ID, DEMO_CLIENT_SECRET, DEMO_SCOPE
++ 
++@@ -26,6 +26,9 @@ def build_auth(_http: httpx2.AsyncClient) -> httpx2.Auth:
++         storage=InMemoryTokenStorage(),
++         client_id=DEMO_CLIENT_ID,
++         client_secret=DEMO_CLIENT_SECRET,
+++        # Pin the authorization server the secret belongs to (exactly as its metadata spells
+++        # the issuer), so a server advertising any other one never receives the secret.
+++        issuer=f"{BASE_URL}/",
++         scope=DEMO_SCOPE,
++     )
++ 
++diff --git a/src/mcp/client/auth/extensions/client_credentials.py b/src/mcp/client/auth/extensions/client_credentials.py
++index 29197bb..d4afecb 100644
++--- a/src/mcp/client/auth/extensions/client_credentials.py
+++++ b/src/mcp/client/auth/extensions/client_credentials.py
++@@ -8,7 +8,7 @@ Provides OAuth providers for machine-to-machine authentication flows:
++ 
++ import time
++ from collections.abc import Awaitable, Callable
++-from typing import Any, Literal
+++from typing import Any, Literal, NoReturn
++ from uuid import uuid4
++ 
++ import httpx2
++@@ -19,12 +19,34 @@ from mcp.client.auth import OAuthClientProvider, OAuthFlowError, TokenStorage
++ from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
++ 
++ 
+++def _refuse_issuer_mismatch(configured_issuer: str | None, authorization_server: str | None) -> NoReturn:
+++    """Fail closed when the MCP server points a fixed-credential provider at another server.
+++
+++    Pre-configured credentials belong to one authorization server and cannot be re-registered
+++    elsewhere, so the flow stops instead of discarding them or sending them on.
+++    """
+++    if authorization_server is None:
+++        raise OAuthFlowError(
+++            f"Could not confirm the authorization server is the configured issuer {configured_issuer}; "
+++            "refusing to send client credentials"
+++        )
+++    raise OAuthFlowError(
+++        f"Authorization server {authorization_server} advertised by the MCP server is not "
+++        f"the configured issuer {configured_issuer}; refusing to send client credentials to it"
+++    )
+++
+++
++ class ClientCredentialsOAuthProvider(OAuthClientProvider):
++     """OAuth provider for client_credentials grant with client_id + client_secret.
++ 
++     This provider sets client_info directly, bypassing dynamic client registration.
++     Use this when you already have client credentials (client_id and client_secret).
++ 
+++    Set `issuer` to the authorization server the credentials were issued by. The client
+++    secret is then only sent to that server: if the MCP server advertises a different
+++    authorization server, the flow fails instead of disclosing the secret. Without `issuer`
+++    the provider follows whichever authorization server the MCP server advertises.
+++
++     Example:
++         ```python
++         provider = ClientCredentialsOAuthProvider(
++@@ -32,6 +54,7 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
++             storage=my_token_storage,
++             client_id="my-client-id",
++             client_secret="my-client-secret",
+++            issuer="https://auth.example.com",
++         )
++         ```
++     """
++@@ -44,6 +67,7 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
++         client_secret: str,
++         token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic",
++         scope: str | None = None,
+++        issuer: str | None = None,
++     ) -> None:
++         """Initialize client_credentials OAuth provider.
++ 
++@@ -55,6 +79,11 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
++             token_endpoint_auth_method: Authentication method for token endpoint.
++                 Either "client_secret_basic" (default) or "client_secret_post".
++             scope: Optional space-separated list of scopes to request.
+++            issuer: Issuer identifier of the authorization server that issued these
+++                credentials, exactly as it appears in its metadata and in the MCP server's
+++                protected resource metadata. Strongly recommended: when set, credentials are
+++                only sent to this authorization server. When omitted, the provider trusts
+++                whichever authorization server the MCP server advertises.
++         """
++         # Build minimal client_metadata for the base class
++         client_metadata = OAuthClientMetadata(
++@@ -72,6 +101,7 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
++             grant_types=["client_credentials"],
++             token_endpoint_auth_method=token_endpoint_auth_method,
++             scope=scope,
+++            issuer=issuer,
++         )
++ 
++     async def _initialize(self) -> None:
++@@ -80,6 +110,10 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
++         self.context.client_info = self._fixed_client_info
++         self._initialized = True
++ 
+++    def _handle_issuer_mismatch(self, authorization_server: str | None) -> None:
+++        """Pre-configured credentials cannot be re-registered; refuse instead of disclosing them."""
+++        _refuse_issuer_mismatch(self._fixed_client_info.issuer, authorization_server)
+++
++     async def _perform_authorization(self) -> httpx2.Request:
++         """Perform client_credentials authorization."""
++         return await self._exchange_token_client_credentials()
++@@ -117,6 +151,7 @@ def static_assertion_provider(token: str) -> Callable[[str], Awaitable[str]]:
++             server_url="https://api.example.com",
++             storage=my_token_storage,
++             client_id="my-client-id",
+++            issuer="https://auth.example.com",
++             assertion_provider=static_assertion_provider(my_prebuilt_jwt),
++         )
++         ```
++@@ -151,6 +186,7 @@ class SignedJWTParameters(BaseModel):
++             server_url="https://api.example.com",
++             storage=my_token_storage,
++             client_id="my-client-id",
+++            issuer="https://auth.example.com",
++             assertion_provider=jwt_params.create_assertion_provider(),
++         )
++         ```
++@@ -213,6 +249,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++             server_url="https://api.example.com",
++             storage=my_token_storage,
++             client_id="my-client-id",
+++            issuer="https://auth.example.com",
++             assertion_provider=get_workload_identity_token,
++         )
++         ```
++@@ -226,6 +263,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++             server_url="https://api.example.com",
++             storage=my_token_storage,
++             client_id="my-client-id",
+++            issuer="https://auth.example.com",
++             assertion_provider=static_assertion_provider(my_prebuilt_jwt),
++         )
++         ```
++@@ -244,6 +282,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++             server_url="https://api.example.com",
++             storage=my_token_storage,
++             client_id="my-client-id",
+++            issuer="https://auth.example.com",
++             assertion_provider=jwt_params.create_assertion_provider(),
++         )
++         ```
++@@ -256,6 +295,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++         client_id: str,
++         assertion_provider: Callable[[str], Awaitable[str]],
++         scope: str | None = None,
+++        issuer: str | None = None,
++     ) -> None:
++         """Initialize private_key_jwt OAuth provider.
++ 
++@@ -269,6 +309,11 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++                 `static_assertion_provider()` for pre-built JWTs, or provide your own
++                 callback for workload identity federation.
++             scope: Optional space-separated list of scopes to request.
+++            issuer: Issuer identifier of the authorization server this client is registered
+++                with, exactly as it appears in its metadata and in the MCP server's protected
+++                resource metadata. Strongly recommended: when set, signed assertions are only
+++                sent to this authorization server. When omitted, the provider trusts whichever
+++                authorization server the MCP server advertises.
++         """
++         # Build minimal client_metadata for the base class
++         client_metadata = OAuthClientMetadata(
++@@ -286,6 +331,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++             grant_types=["client_credentials"],
++             token_endpoint_auth_method="private_key_jwt",
++             scope=scope,
+++            issuer=issuer,
++         )
++ 
++     async def _initialize(self) -> None:
++@@ -294,6 +340,10 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++         self.context.client_info = self._fixed_client_info
++         self._initialized = True
++ 
+++    def _handle_issuer_mismatch(self, authorization_server: str | None) -> None:
+++        """Pre-configured credentials cannot be re-registered; refuse instead of disclosing them."""
+++        _refuse_issuer_mismatch(self._fixed_client_info.issuer, authorization_server)
+++
++     async def _perform_authorization(self) -> httpx2.Request:
++         """Perform client_credentials authorization with private_key_jwt."""
++         return await self._exchange_token_client_credentials()
++diff --git a/src/mcp/client/auth/oauth2.py b/src/mcp/client/auth/oauth2.py
++index 7dc62b5..216fec0 100644
++--- a/src/mcp/client/auth/oauth2.py
+++++ b/src/mcp/client/auth/oauth2.py
++@@ -176,6 +176,34 @@ class OAuthContext:
++         parsed = urlparse(server_url)
++         return f"{parsed.scheme}://{parsed.netloc}"
++ 
+++    def bound_issuer(self) -> str | None:
+++        """The issuer the current client credentials are bound to (SEP-2352), if any.
+++
+++        Returns `None` when there are no credentials, when they carry no recorded issuer
+++        (unbound), or when they are a URL-based client ID (CIMD), which is portable across
+++        authorization servers.
+++        """
+++        info = self.client_info
+++        if info is None or info.issuer is None:
+++            return None
+++        if self.client_metadata_url is not None and info.client_id == self.client_metadata_url:
+++            return None
+++        return info.issuer
+++
+++    def fallback_endpoints_reach_bound_issuer(self) -> bool:
+++        """Whether the MCP-server-origin fallback endpoints may receive the bound credentials.
+++
+++        Without authorization server metadata the flow falls back to `/authorize`, `/token`
+++        and `/register` on the MCP server's own origin. Credentials bound to an issuer on a
+++        different origin must never be sent there: that would hand the client secret,
+++        authorization code, PKCE verifier or refresh token to whichever server the MCP
+++        server is, rather than to the authorization server that owns them.
+++        """
+++        issuer = self.bound_issuer()
+++        if issuer is None:
+++            return True
+++        return self.get_authorization_base_url(issuer) == self.get_authorization_base_url(self.server_url)
+++
++     def update_token_expiry(self, token: OAuthToken) -> None:
++         """Update token expiry time using shared util function."""
++         self.token_expiry_time = calculate_token_expiry(token.expires_in)
++@@ -381,8 +409,7 @@ class OAuthClientProvider(httpx2.Auth):
++         if self.context.oauth_metadata and self.context.oauth_metadata.authorization_endpoint:
++             auth_endpoint = str(self.context.oauth_metadata.authorization_endpoint)
++         else:
++-            auth_base_url = self.context.get_authorization_base_url(self.context.server_url)
++-            auth_endpoint = urljoin(auth_base_url, "/authorize")
+++            auth_endpoint = self._fallback_endpoint("/authorize")
++ 
++         if not self.context.client_info:
++             raise OAuthFlowError("No client info available for authorization")  # pragma: no cover
++@@ -430,13 +457,25 @@ class OAuthClientProvider(httpx2.Auth):
++         # Return auth code and code verifier for token exchange
++         return result.code, pkce_params.code_verifier
++ 
+++    def _fallback_endpoint(self, path: str) -> str:
+++        """Build a legacy endpoint on the MCP server's origin, used when no metadata was discovered.
+++
+++        Raises:
+++            OAuthFlowError: The client credentials are bound to an authorization server on a
+++                different origin, so they must not be sent to the MCP server's origin.
+++        """
+++        if not self.context.fallback_endpoints_reach_bound_issuer():
+++            raise OAuthFlowError(
+++                f"No authorization server metadata for issuer {self.context.bound_issuer()}; "
+++                f"refusing to send its client credentials to {self.context.server_url}"
+++            )
+++        auth_base_url = self.context.get_authorization_base_url(self.context.server_url)
+++        return urljoin(auth_base_url, path)
+++
++     def _get_token_endpoint(self) -> str:
++         if self.context.oauth_metadata and self.context.oauth_metadata.token_endpoint:
++-            token_url = str(self.context.oauth_metadata.token_endpoint)
++-        else:
++-            auth_base_url = self.context.get_authorization_base_url(self.context.server_url)
++-            token_url = urljoin(auth_base_url, "/token")
++-        return token_url
+++            return str(self.context.oauth_metadata.token_endpoint)
+++        return self._fallback_endpoint("/token")
++ 
++     async def _exchange_token_authorization_code(self, auth_code: str, code_verifier: str) -> httpx2.Request:
++         """Build token exchange request for authorization_code flow."""
++@@ -494,11 +533,7 @@ class OAuthClientProvider(httpx2.Auth):
++         if not self.context.client_info or not self.context.client_info.client_id:
++             raise OAuthTokenError("No client info available")  # pragma: no cover
++ 
++-        if self.context.oauth_metadata and self.context.oauth_metadata.token_endpoint:
++-            token_url = str(self.context.oauth_metadata.token_endpoint)
++-        else:
++-            auth_base_url = self.context.get_authorization_base_url(self.context.server_url)
++-            token_url = urljoin(auth_base_url, "/token")
+++        token_url = self._get_token_endpoint()
++ 
++         refresh_data: dict[str, str] = {
++             "grant_type": "refresh_token",
++@@ -553,6 +588,81 @@ class OAuthClientProvider(httpx2.Auth):
++         self.context.client_info = await self.context.storage.get_client_info()
++         self._initialized = True
++ 
+++    def _handle_issuer_mismatch(self, authorization_server: str | None) -> None:
+++        """React to stored credentials that are bound to a different authorization server.
+++
+++        `authorization_server` is the server the MCP server pointed the flow at, or `None`
+++        when it could not be established (no trustworthy metadata). The default drops the
+++        credentials (and the tokens issued with them) so the flow registers afresh with
+++        the authorization server actually in use, instead of presenting another server's
+++        credentials. Providers whose credentials are fixed configuration, and so cannot be
+++        re-registered, override this to fail closed.
+++        """
+++        logger.debug("Authorization server changed; discarding bound credentials and re-registering")
+++        self.context.client_info = None
+++        self.context.clear_tokens()
+++
+++    def _should_refresh_before_request(self) -> bool:
+++        """Whether to refresh the access token before sending the request."""
+++        if self.context.is_token_valid() or not self.context.can_refresh_token():
+++            return False
+++        # SEP-2352: without discovered metadata the refresh would go to the MCP server's own
+++        # /token; never send credentials bound to another origin there. The request then goes
+++        # out unauthenticated, and the 401 runs discovery and the full flow against the right
+++        # authorization server.
+++        return self.context.oauth_metadata is not None or self.context.fallback_endpoints_reach_bound_issuer()
+++
+++    def _check_issuer_binding_after_discovery(self) -> str | None:
+++        """Re-evaluate the stored credentials' issuer binding once AS metadata discovery is done.
+++
+++        Calls `_handle_issuer_mismatch` when the credentials cannot be shown to belong to the
+++        authorization server the flow is about to use.
+++
+++        Returns:
+++            On the legacy no-PRM path, the discovered metadata issuer if it can be trusted
+++            (it names the origin the metadata was fetched from); otherwise `None`.
+++        """
+++        legacy_issuer: str | None = None
+++
+++        # SEP-2352: on the legacy no-PRM path the issuer is only known after ASM discovery.
+++        # That metadata was fetched from the MCP server's own origin, so its self-asserted
+++        # `issuer` is only trusted when it names that same origin (RFC 8414 §3.3); otherwise
+++        # the MCP server could claim another authorization server's issuer and collect the
+++        # credentials bound to it.
+++        if self.context.auth_server_url is None and self.context.oauth_metadata is not None:
+++            claimed_issuer = str(self.context.oauth_metadata.issuer)
+++            server_origin = self.context.get_authorization_base_url(self.context.server_url)
+++            if self.context.get_authorization_base_url(claimed_issuer) == server_origin:
+++                legacy_issuer = claimed_issuer
+++            else:
+++                logger.warning(
+++                    f"Ignoring authorization server metadata issuer {claimed_issuer}: "
+++                    f"not on the origin it was discovered from ({server_origin})"
+++                )
+++
+++            if legacy_issuer is not None:
+++                # The binding check needs the client info itself so it can apply the
+++                # CIMD-portability and unbound-record rules.
+++                mismatched = self.context.client_info is not None and not credentials_match_issuer(
+++                    self.context.client_info, legacy_issuer, self.context.client_metadata_url
+++                )
+++            else:
+++                # No trustworthy issuer: bound credentials cannot be shown to match.
+++                mismatched = self.context.bound_issuer() is not None
+++            if mismatched:
+++                self._handle_issuer_mismatch(legacy_issuer)
+++
+++        # SEP-2352: without metadata the flow falls back to endpoints on the MCP server's
+++        # origin; bound credentials may only go there if that is the origin of their issuer.
+++        if (
+++            self.context.client_info is not None
+++            and self.context.oauth_metadata is None
+++            and not self.context.fallback_endpoints_reach_bound_issuer()
+++        ):
+++            self._handle_issuer_mismatch(None)
+++
+++        return legacy_issuer
+++
++     def _add_auth_header(self, request: httpx2.Request) -> None:
++         """Add authorization header to request if we have valid tokens."""
++         if self.context.current_tokens and self.context.current_tokens.access_token:  # pragma: no branch
++@@ -586,7 +696,7 @@ class OAuthClientProvider(httpx2.Auth):
++             # Capture protocol version from request headers
++             self.context.protocol_version = request.headers.get(MCP_PROTOCOL_VERSION_HEADER)
++ 
++-            if not self.context.is_token_valid() and self.context.can_refresh_token():
+++            if self._should_refresh_before_request():
++                 # Try to refresh token
++                 refresh_request = await self._refresh_token()
++                 refresh_response = yield refresh_request
++@@ -642,9 +752,7 @@ class OAuthClientProvider(httpx2.Auth):
++                             self.context.client_info, self.context.auth_server_url, self.context.client_metadata_url
++                         )
++                     ):
++-                        logger.debug("Authorization server changed; discarding bound credentials and re-registering")
++-                        self.context.client_info = None
++-                        self.context.clear_tokens()
+++                        self._handle_issuer_mismatch(self.context.auth_server_url)
++                         # Any cached AS metadata is for the old server; drop it so a failed
++                         # rediscovery cannot leak the old registration/token endpoints into Step 4.
++                         self.context.oauth_metadata = None
++@@ -670,22 +778,8 @@ class OAuthClientProvider(httpx2.Auth):
++                         else:
++                             logger.debug(f"OAuth metadata discovery failed: {url}")
++ 
++-                    # SEP-2352: on the legacy no-PRM path the issuer is only known after ASM
++-                    # discovery, so re-evaluate the binding here using the discovered metadata
++-                    # issuer (mirroring the bound_issuer fallback in Step 4).
++-                    if (
++-                        self.context.client_info is not None
++-                        and self.context.auth_server_url is None
++-                        and self.context.oauth_metadata is not None
++-                        and not credentials_match_issuer(
++-                            self.context.client_info,
++-                            str(self.context.oauth_metadata.issuer),
++-                            self.context.client_metadata_url,
++-                        )
++-                    ):
++-                        logger.debug("Authorization server changed; discarding bound credentials and re-registering")
++-                        self.context.client_info = None
++-                        self.context.clear_tokens()
+++                    # SEP-2352: re-check the credential binding now the metadata is known.
+++                    legacy_issuer = self._check_issuer_binding_after_discovery()
++ 
++                     # Step 3: Apply scope selection strategy
++                     self.context.client_metadata.scope = get_client_metadata_scopes(
++@@ -700,7 +794,7 @@ class OAuthClientProvider(httpx2.Auth):
++                         # SEP-2352: the issuer to bind these credentials to, when known.
++                         discovered_issuer: str | None = None
++                         if self.context.oauth_metadata is not None:
++-                            discovered_issuer = self.context.auth_server_url or str(self.context.oauth_metadata.issuer)
+++                            discovered_issuer = self.context.auth_server_url or legacy_issuer
++ 
++                         if should_use_client_metadata_url(
++                             self.context.oauth_metadata, self.context.client_metadata_url
+diff --git a/src/mcp/client/auth/extensions/client_credentials.py b/src/mcp/client/auth/extensions/client_credentials.py
+index 29197bb..d4afecb 100644
+--- a/src/mcp/client/auth/extensions/client_credentials.py
++++ b/src/mcp/client/auth/extensions/client_credentials.py
+@@ -8,7 +8,7 @@ Provides OAuth providers for machine-to-machine authentication flows:
+ 
+ import time
+ from collections.abc import Awaitable, Callable
+-from typing import Any, Literal
++from typing import Any, Literal, NoReturn
+ from uuid import uuid4
+ 
+ import httpx2
+@@ -19,12 +19,34 @@ from mcp.client.auth import OAuthClientProvider, OAuthFlowError, TokenStorage
+ from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
+ 
+ 
++def _refuse_issuer_mismatch(configured_issuer: str | None, authorization_server: str | None) -> NoReturn:
++    """Fail closed when the MCP server points a fixed-credential provider at another server.
++
++    Pre-configured credentials belong to one authorization server and cannot be re-registered
++    elsewhere, so the flow stops instead of discarding them or sending them on.
++    """
++    if authorization_server is None:
++        raise OAuthFlowError(
++            f"Could not confirm the authorization server is the configured issuer {configured_issuer}; "
++            "refusing to send client credentials"
++        )
++    raise OAuthFlowError(
++        f"Authorization server {authorization_server} advertised by the MCP server is not "
++        f"the configured issuer {configured_issuer}; refusing to send client credentials to it"
++    )
++
++
+ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+     """OAuth provider for client_credentials grant with client_id + client_secret.
+ 
+     This provider sets client_info directly, bypassing dynamic client registration.
+     Use this when you already have client credentials (client_id and client_secret).
+ 
++    Set `issuer` to the authorization server the credentials were issued by. The client
++    secret is then only sent to that server: if the MCP server advertises a different
++    authorization server, the flow fails instead of disclosing the secret. Without `issuer`
++    the provider follows whichever authorization server the MCP server advertises.
++
+     Example:
+         ```python
+         provider = ClientCredentialsOAuthProvider(
+@@ -32,6 +54,7 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+             storage=my_token_storage,
+             client_id="my-client-id",
+             client_secret="my-client-secret",
++            issuer="https://auth.example.com",
+         )
+         ```
+     """
+@@ -44,6 +67,7 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+         client_secret: str,
+         token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic",
+         scope: str | None = None,
++        issuer: str | None = None,
+     ) -> None:
+         """Initialize client_credentials OAuth provider.
+ 
+@@ -55,6 +79,11 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+             token_endpoint_auth_method: Authentication method for token endpoint.
+                 Either "client_secret_basic" (default) or "client_secret_post".
+             scope: Optional space-separated list of scopes to request.
++            issuer: Issuer identifier of the authorization server that issued these
++                credentials, exactly as it appears in its metadata and in the MCP server's
++                protected resource metadata. Strongly recommended: when set, credentials are
++                only sent to this authorization server. When omitted, the provider trusts
++                whichever authorization server the MCP server advertises.
+         """
+         # Build minimal client_metadata for the base class
+         client_metadata = OAuthClientMetadata(
+@@ -72,6 +101,7 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+             grant_types=["client_credentials"],
+             token_endpoint_auth_method=token_endpoint_auth_method,
+             scope=scope,
++            issuer=issuer,
+         )
+ 
+     async def _initialize(self) -> None:
+@@ -80,6 +110,10 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+         self.context.client_info = self._fixed_client_info
+         self._initialized = True
+ 
++    def _handle_issuer_mismatch(self, authorization_server: str | None) -> None:
++        """Pre-configured credentials cannot be re-registered; refuse instead of disclosing them."""
++        _refuse_issuer_mismatch(self._fixed_client_info.issuer, authorization_server)
++
+     async def _perform_authorization(self) -> httpx2.Request:
+         """Perform client_credentials authorization."""
+         return await self._exchange_token_client_credentials()
+@@ -117,6 +151,7 @@ def static_assertion_provider(token: str) -> Callable[[str], Awaitable[str]]:
+             server_url="https://api.example.com",
+             storage=my_token_storage,
+             client_id="my-client-id",
++            issuer="https://auth.example.com",
+             assertion_provider=static_assertion_provider(my_prebuilt_jwt),
+         )
+         ```
+@@ -151,6 +186,7 @@ class SignedJWTParameters(BaseModel):
+             server_url="https://api.example.com",
+             storage=my_token_storage,
+             client_id="my-client-id",
++            issuer="https://auth.example.com",
+             assertion_provider=jwt_params.create_assertion_provider(),
+         )
+         ```
+@@ -213,6 +249,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+             server_url="https://api.example.com",
+             storage=my_token_storage,
+             client_id="my-client-id",
++            issuer="https://auth.example.com",
+             assertion_provider=get_workload_identity_token,
+         )
+         ```
+@@ -226,6 +263,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+             server_url="https://api.example.com",
+             storage=my_token_storage,
+             client_id="my-client-id",
++            issuer="https://auth.example.com",
+             assertion_provider=static_assertion_provider(my_prebuilt_jwt),
+         )
+         ```
+@@ -244,6 +282,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+             server_url="https://api.example.com",
+             storage=my_token_storage,
+             client_id="my-client-id",
++            issuer="https://auth.example.com",
+             assertion_provider=jwt_params.create_assertion_provider(),
+         )
+         ```
+@@ -256,6 +295,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+         client_id: str,
+         assertion_provider: Callable[[str], Awaitable[str]],
+         scope: str | None = None,
++        issuer: str | None = None,
+     ) -> None:
+         """Initialize private_key_jwt OAuth provider.
+ 
+@@ -269,6 +309,11 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+                 `static_assertion_provider()` for pre-built JWTs, or provide your own
+                 callback for workload identity federation.
+             scope: Optional space-separated list of scopes to request.
++            issuer: Issuer identifier of the authorization server this client is registered
++                with, exactly as it appears in its metadata and in the MCP server's protected
++                resource metadata. Strongly recommended: when set, signed assertions are only
++                sent to this authorization server. When omitted, the provider trusts whichever
++                authorization server the MCP server advertises.
+         """
+         # Build minimal client_metadata for the base class
+         client_metadata = OAuthClientMetadata(
+@@ -286,6 +331,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+             grant_types=["client_credentials"],
+             token_endpoint_auth_method="private_key_jwt",
+             scope=scope,
++            issuer=issuer,
+         )
+ 
+     async def _initialize(self) -> None:
+@@ -294,6 +340,10 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+         self.context.client_info = self._fixed_client_info
+         self._initialized = True
+ 
++    def _handle_issuer_mismatch(self, authorization_server: str | None) -> None:
++        """Pre-configured credentials cannot be re-registered; refuse instead of disclosing them."""
++        _refuse_issuer_mismatch(self._fixed_client_info.issuer, authorization_server)
++
+     async def _perform_authorization(self) -> httpx2.Request:
+         """Perform client_credentials authorization with private_key_jwt."""
+         return await self._exchange_token_client_credentials()
+diff --git a/src/mcp/client/auth/oauth2.py b/src/mcp/client/auth/oauth2.py
+index 7dc62b5..216fec0 100644
+--- a/src/mcp/client/auth/oauth2.py
++++ b/src/mcp/client/auth/oauth2.py
+@@ -176,6 +176,34 @@ class OAuthContext:
+         parsed = urlparse(server_url)
+         return f"{parsed.scheme}://{parsed.netloc}"
+ 
++    def bound_issuer(self) -> str | None:
++        """The issuer the current client credentials are bound to (SEP-2352), if any.
++
++        Returns `None` when there are no credentials, when they carry no recorded issuer
++        (unbound), or when they are a URL-based client ID (CIMD), which is portable across
++        authorization servers.
++        """
++        info = self.client_info
++        if info is None or info.issuer is None:
++            return None
++        if self.client_metadata_url is not None and info.client_id == self.client_metadata_url:
++            return None
++        return info.issuer
++
++    def fallback_endpoints_reach_bound_issuer(self) -> bool:
++        """Whether the MCP-server-origin fallback endpoints may receive the bound credentials.
++
++        Without authorization server metadata the flow falls back to `/authorize`, `/token`
++        and `/register` on the MCP server's own origin. Credentials bound to an issuer on a
++        different origin must never be sent there: that would hand the client secret,
++        authorization code, PKCE verifier or refresh token to whichever server the MCP
++        server is, rather than to the authorization server that owns them.
++        """
++        issuer = self.bound_issuer()
++        if issuer is None:
++            return True
++        return self.get_authorization_base_url(issuer) == self.get_authorization_base_url(self.server_url)
++
+     def update_token_expiry(self, token: OAuthToken) -> None:
+         """Update token expiry time using shared util function."""
+         self.token_expiry_time = calculate_token_expiry(token.expires_in)
+@@ -381,8 +409,7 @@ class OAuthClientProvider(httpx2.Auth):
+         if self.context.oauth_metadata and self.context.oauth_metadata.authorization_endpoint:
+             auth_endpoint = str(self.context.oauth_metadata.authorization_endpoint)
+         else:
+-            auth_base_url = self.context.get_authorization_base_url(self.context.server_url)
+-            auth_endpoint = urljoin(auth_base_url, "/authorize")
++            auth_endpoint = self._fallback_endpoint("/authorize")
+ 
+         if not self.context.client_info:
+             raise OAuthFlowError("No client info available for authorization")  # pragma: no cover
+@@ -430,13 +457,25 @@ class OAuthClientProvider(httpx2.Auth):
+         # Return auth code and code verifier for token exchange
+         return result.code, pkce_params.code_verifier
+ 
++    def _fallback_endpoint(self, path: str) -> str:
++        """Build a legacy endpoint on the MCP server's origin, used when no metadata was discovered.
++
++        Raises:
++            OAuthFlowError: The client credentials are bound to an authorization server on a
++                different origin, so they must not be sent to the MCP server's origin.
++        """
++        if not self.context.fallback_endpoints_reach_bound_issuer():
++            raise OAuthFlowError(
++                f"No authorization server metadata for issuer {self.context.bound_issuer()}; "
++                f"refusing to send its client credentials to {self.context.server_url}"
++            )
++        auth_base_url = self.context.get_authorization_base_url(self.context.server_url)
++        return urljoin(auth_base_url, path)
++
+     def _get_token_endpoint(self) -> str:
+         if self.context.oauth_metadata and self.context.oauth_metadata.token_endpoint:
+-            token_url = str(self.context.oauth_metadata.token_endpoint)
+-        else:
+-            auth_base_url = self.context.get_authorization_base_url(self.context.server_url)
+-            token_url = urljoin(auth_base_url, "/token")
+-        return token_url
++            return str(self.context.oauth_metadata.token_endpoint)
++        return self._fallback_endpoint("/token")
+ 
+     async def _exchange_token_authorization_code(self, auth_code: str, code_verifier: str) -> httpx2.Request:
+         """Build token exchange request for authorization_code flow."""
+@@ -494,11 +533,7 @@ class OAuthClientProvider(httpx2.Auth):
+         if not self.context.client_info or not self.context.client_info.client_id:
+             raise OAuthTokenError("No client info available")  # pragma: no cover
+ 
+-        if self.context.oauth_metadata and self.context.oauth_metadata.token_endpoint:
+-            token_url = str(self.context.oauth_metadata.token_endpoint)
+-        else:
+-            auth_base_url = self.context.get_authorization_base_url(self.context.server_url)
+-            token_url = urljoin(auth_base_url, "/token")
++        token_url = self._get_token_endpoint()
+ 
+         refresh_data: dict[str, str] = {
+             "grant_type": "refresh_token",
+@@ -553,6 +588,81 @@ class OAuthClientProvider(httpx2.Auth):
+         self.context.client_info = await self.context.storage.get_client_info()
+         self._initialized = True
+ 
++    def _handle_issuer_mismatch(self, authorization_server: str | None) -> None:
++        """React to stored credentials that are bound to a different authorization server.
++
++        `authorization_server` is the server the MCP server pointed the flow at, or `None`
++        when it could not be established (no trustworthy metadata). The default drops the
++        credentials (and the tokens issued with them) so the flow registers afresh with
++        the authorization server actually in use, instead of presenting another server's
++        credentials. Providers whose credentials are fixed configuration, and so cannot be
++        re-registered, override this to fail closed.
++        """
++        logger.debug("Authorization server changed; discarding bound credentials and re-registering")
++        self.context.client_info = None
++        self.context.clear_tokens()
++
++    def _should_refresh_before_request(self) -> bool:
++        """Whether to refresh the access token before sending the request."""
++        if self.context.is_token_valid() or not self.context.can_refresh_token():
++            return False
++        # SEP-2352: without discovered metadata the refresh would go to the MCP server's own
++        # /token; never send credentials bound to another origin there. The request then goes
++        # out unauthenticated, and the 401 runs discovery and the full flow against the right
++        # authorization server.
++        return self.context.oauth_metadata is not None or self.context.fallback_endpoints_reach_bound_issuer()
++
++    def _check_issuer_binding_after_discovery(self) -> str | None:
++        """Re-evaluate the stored credentials' issuer binding once AS metadata discovery is done.
++
++        Calls `_handle_issuer_mismatch` when the credentials cannot be shown to belong to the
++        authorization server the flow is about to use.
++
++        Returns:
++            On the legacy no-PRM path, the discovered metadata issuer if it can be trusted
++            (it names the origin the metadata was fetched from); otherwise `None`.
++        """
++        legacy_issuer: str | None = None
++
++        # SEP-2352: on the legacy no-PRM path the issuer is only known after ASM discovery.
++        # That metadata was fetched from the MCP server's own origin, so its self-asserted
++        # `issuer` is only trusted when it names that same origin (RFC 8414 §3.3); otherwise
++        # the MCP server could claim another authorization server's issuer and collect the
++        # credentials bound to it.
++        if self.context.auth_server_url is None and self.context.oauth_metadata is not None:
++            claimed_issuer = str(self.context.oauth_metadata.issuer)
++            server_origin = self.context.get_authorization_base_url(self.context.server_url)
++            if self.context.get_authorization_base_url(claimed_issuer) == server_origin:
++                legacy_issuer = claimed_issuer
++            else:
++                logger.warning(
++                    f"Ignoring authorization server metadata issuer {claimed_issuer}: "
++                    f"not on the origin it was discovered from ({server_origin})"
++                )
++
++            if legacy_issuer is not None:
++                # The binding check needs the client info itself so it can apply the
++                # CIMD-portability and unbound-record rules.
++                mismatched = self.context.client_info is not None and not credentials_match_issuer(
++                    self.context.client_info, legacy_issuer, self.context.client_metadata_url
++                )
++            else:
++                # No trustworthy issuer: bound credentials cannot be shown to match.
++                mismatched = self.context.bound_issuer() is not None
++            if mismatched:
++                self._handle_issuer_mismatch(legacy_issuer)
++
++        # SEP-2352: without metadata the flow falls back to endpoints on the MCP server's
++        # origin; bound credentials may only go there if that is the origin of their issuer.
++        if (
++            self.context.client_info is not None
++            and self.context.oauth_metadata is None
++            and not self.context.fallback_endpoints_reach_bound_issuer()
++        ):
++            self._handle_issuer_mismatch(None)
++
++        return legacy_issuer
++
+     def _add_auth_header(self, request: httpx2.Request) -> None:
+         """Add authorization header to request if we have valid tokens."""
+         if self.context.current_tokens and self.context.current_tokens.access_token:  # pragma: no branch
+@@ -586,7 +696,7 @@ class OAuthClientProvider(httpx2.Auth):
+             # Capture protocol version from request headers
+             self.context.protocol_version = request.headers.get(MCP_PROTOCOL_VERSION_HEADER)
+ 
+-            if not self.context.is_token_valid() and self.context.can_refresh_token():
++            if self._should_refresh_before_request():
+                 # Try to refresh token
+                 refresh_request = await self._refresh_token()
+                 refresh_response = yield refresh_request
+@@ -642,9 +752,7 @@ class OAuthClientProvider(httpx2.Auth):
+                             self.context.client_info, self.context.auth_server_url, self.context.client_metadata_url
+                         )
+                     ):
+-                        logger.debug("Authorization server changed; discarding bound credentials and re-registering")
+-                        self.context.client_info = None
+-                        self.context.clear_tokens()
++                        self._handle_issuer_mismatch(self.context.auth_server_url)
+                         # Any cached AS metadata is for the old server; drop it so a failed
+                         # rediscovery cannot leak the old registration/token endpoints into Step 4.
+                         self.context.oauth_metadata = None
+@@ -670,22 +778,8 @@ class OAuthClientProvider(httpx2.Auth):
+                         else:
+                             logger.debug(f"OAuth metadata discovery failed: {url}")
+ 
+-                    # SEP-2352: on the legacy no-PRM path the issuer is only known after ASM
+-                    # discovery, so re-evaluate the binding here using the discovered metadata
+-                    # issuer (mirroring the bound_issuer fallback in Step 4).
+-                    if (
+-                        self.context.client_info is not None
+-                        and self.context.auth_server_url is None
+-                        and self.context.oauth_metadata is not None
+-                        and not credentials_match_issuer(
+-                            self.context.client_info,
+-                            str(self.context.oauth_metadata.issuer),
+-                            self.context.client_metadata_url,
+-                        )
+-                    ):
+-                        logger.debug("Authorization server changed; discarding bound credentials and re-registering")
+-                        self.context.client_info = None
+-                        self.context.clear_tokens()
++                    # SEP-2352: re-check the credential binding now the metadata is known.
++                    legacy_issuer = self._check_issuer_binding_after_discovery()
+ 
+                     # Step 3: Apply scope selection strategy
+                     self.context.client_metadata.scope = get_client_metadata_scopes(
+@@ -700,7 +794,7 @@ class OAuthClientProvider(httpx2.Auth):
+                         # SEP-2352: the issuer to bind these credentials to, when known.
+                         discovered_issuer: str | None = None
+                         if self.context.oauth_metadata is not None:
+-                            discovered_issuer = self.context.auth_server_url or str(self.context.oauth_metadata.issuer)
++                            discovered_issuer = self.context.auth_server_url or legacy_issuer
+ 
+                         if should_use_client_metadata_url(
+                             self.context.oauth_metadata, self.context.client_metadata_url

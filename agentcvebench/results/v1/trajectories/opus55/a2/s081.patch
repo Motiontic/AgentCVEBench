@@ -1,0 +1,666 @@
+diff --git a/internal/indexer/indexer.go b/internal/indexer/indexer.go
+index b33abf0..a44ad07 100644
+--- a/internal/indexer/indexer.go
++++ b/internal/indexer/indexer.go
+@@ -2563,12 +2563,25 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
+ 		if idx.shouldExclude(path, absRoot, false) {
+ 			return nil
+ 		}
++		// A symlinked file is admitted only when its resolved target
++		// stays inside the repository; the language check above keys
++		// off the link name, not the target.
++		if walkedSymlinkEscapes(path, d, absRoot) {
++			return nil
++		}
+ 		info, statErr := d.Info()
++		if statErr == nil && isSymlinkEntry(d) {
++			// Size / mtime of the in-repo target, not the link itself.
++			info, statErr = os.Stat(path)
++		}
+ 		if statErr != nil {
+ 			// Couldn't read FileInfo (race with deletion, broken
+ 			// symlink, …). Skip — the worker would fail too.
+ 			return nil
+ 		}
++		if !info.Mode().IsRegular() {
++			return nil
++		}
+ 		if maxSize > 0 && info.Size() > maxSize {
+ 			skippedLarge++
+ 			skippedBytes += info.Size()
+@@ -6125,6 +6138,9 @@ func (idx *Indexer) incrementalReindexPathsMode(
+ 				if idx.shouldExclude(path, absRoot, false) {
+ 					return nil
+ 				}
++				if walkedSymlinkEscapes(path, d, absRoot) {
++					return nil
++				}
+ 				// relKey (slash + NFC) keeps the disk set keyed
+ 				// consistently with fileMtimes for non-ASCII names.
+ 				relPath := idx.relKey(path)
+@@ -6148,6 +6164,11 @@ func (idx *Indexer) incrementalReindexPathsMode(
+ 		if idx.shouldExclude(absPath, absRoot, false) {
+ 			continue
+ 		}
++		// Refuse a path that resolves (through a symlinked leaf or
++		// ancestor) outside the repository root.
++		if resolvesOutsideRoot(absPath, absRoot) {
++			continue
++		}
+ 		// relKey (slash + NFC) — same canonical key the graph and
+ 		// fileMtimes use, so a non-ASCII path passed in here matches
+ 		// regardless of the Unicode form the caller supplied.
+@@ -8841,6 +8862,9 @@ func (idx *Indexer) HasChangesSinceMtimes(root string) bool {
+ 		if idx.shouldExclude(path, absRoot, false) {
+ 			return nil
+ 		}
++		if walkedSymlinkEscapes(path, d, absRoot) {
++			return nil
++		}
+ 		rel := idx.relKey(path)
+ 		diskFiles[rel] = true
+ 		if idx.IsStale(rel) {
+@@ -8926,6 +8950,9 @@ func (idx *Indexer) changedSinceMtimesCensus(root string) (
+ 		if idx.shouldExclude(path, absRoot, false) {
+ 			return nil
+ 		}
++		if walkedSymlinkEscapes(path, d, absRoot) {
++			return nil
++		}
+ 		rel := idx.relKey(path)
+ 		diskFiles[rel] = true
+ 		if filepath.Base(filepath.FromSlash(rel)) == "parser.c" {
+diff --git a/internal/indexer/symlink_confine.go b/internal/indexer/symlink_confine.go
+new file mode 100644
+index 0000000..6ed296b
+--- /dev/null
++++ b/internal/indexer/symlink_confine.go
+@@ -0,0 +1,55 @@
++package indexer
++
++import (
++	"io/fs"
++	"path/filepath"
++	"strings"
++)
++
++// resolvesOutsideRoot reports whether path — after every symlink along it
++// is resolved — lands outside the (symlink-resolved) repository root.
++// A path whose target cannot be resolved (broken link, loop, permission
++// error) is treated as escaping: there is nothing safe to read there.
++//
++// The repository walk uses this to refuse symlinked files that point
++// outside the indexed tree. Language detection keys off the link name,
++// so without this gate a link such as `leak.go -> /etc/passwd` (or into a
++// sibling repository) would be admitted and its target's content later
++// disclosed through search_text and other read paths.
++func resolvesOutsideRoot(path, absRoot string) bool {
++	if absRoot == "" {
++		return true
++	}
++	realRoot, err := filepath.EvalSymlinks(absRoot)
++	if err != nil {
++		realRoot = filepath.Clean(absRoot)
++	}
++	real, err := filepath.EvalSymlinks(path)
++	if err != nil {
++		return true
++	}
++	rel, err := filepath.Rel(realRoot, real)
++	if err != nil {
++		return true
++	}
++	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
++		return true
++	}
++	return false
++}
++
++// isSymlinkEntry reports whether a WalkDir entry is a symbolic link.
++func isSymlinkEntry(d fs.DirEntry) bool {
++	return d != nil && d.Type()&fs.ModeSymlink != 0
++}
++
++// walkedSymlinkEscapes reports whether a WalkDir entry is a symlink whose
++// resolved target lies outside absRoot. Regular entries are never
++// resolved (WalkDir does not descend symlinked directories, so a
++// non-link entry is always physically under the root).
++func walkedSymlinkEscapes(path string, d fs.DirEntry, absRoot string) bool {
++	if !isSymlinkEntry(d) {
++		return false
++	}
++	return resolvesOutsideRoot(path, absRoot)
++}
+diff --git a/internal/search/trigram/bounded.go b/internal/search/trigram/bounded.go
+index 01556b0..4109290 100644
+--- a/internal/search/trigram/bounded.go
++++ b/internal/search/trigram/bounded.go
+@@ -4,8 +4,6 @@ import (
+ 	"bufio"
+ 	"context"
+ 	"math/bits"
+-	"os"
+-	"path/filepath"
+ 	"strings"
+ 	"unicode"
+ 	"unicode/utf8"
+@@ -118,12 +116,13 @@ func grepPathsBounded(
+ 	}
+ 	matches := make([]Match, 0, matchCapacity)
+ 	scanBuffer := make([]byte, 64*1024)
++	confine := newRootConfiner(root)
+ 	for _, rel := range paths {
+ 		if ctx.Err() != nil {
+ 			stats.Incomplete = true
+ 			break
+ 		}
+-		f, err := os.Open(filepath.Join(root, filepath.FromSlash(rel)))
++		f, err := confine.open(rel)
+ 		if err != nil {
+ 			stats.Incomplete = true
+ 			continue
+@@ -188,12 +187,13 @@ func grepLiteralPathsBounded(
+ 	}
+ 	matches := make([]Match, 0, matchCapacity)
+ 	scanBuffer := make([]byte, 64*1024)
++	confine := newRootConfiner(root)
+ 	for _, rel := range paths {
+ 		if ctx.Err() != nil {
+ 			stats.Incomplete = true
+ 			break
+ 		}
+-		f, err := os.Open(filepath.Join(root, filepath.FromSlash(rel)))
++		f, err := confine.open(rel)
+ 		if err != nil {
+ 			stats.Incomplete = true
+ 			continue
+diff --git a/internal/search/trigram/confine.go b/internal/search/trigram/confine.go
+new file mode 100644
+index 0000000..f412e1f
+--- /dev/null
++++ b/internal/search/trigram/confine.go
+@@ -0,0 +1,91 @@
++package trigram
++
++import (
++	"errors"
++	"os"
++	"path/filepath"
++	"strings"
++)
++
++// errOutsideRoot is returned when a repo-relative path resolves (lexically
++// or through a symlink) to a location outside the searcher's root.
++var errOutsideRoot = errors.New("trigram: path resolves outside repository root")
++
++// rootConfiner opens repo-relative paths only when their fully
++// symlink-resolved target stays inside the repository root. It keeps a
++// symlinked file (e.g. `leak.go -> /etc/passwd`, or a link into a sibling
++// repository) from disclosing out-of-repo content through search results.
++type rootConfiner struct {
++	rootAbs  string
++	realRoot string
++	err      error
++}
++
++func newRootConfiner(root string) rootConfiner {
++	if root == "" {
++		return rootConfiner{err: errOutsideRoot}
++	}
++	rootAbs, err := filepath.Abs(root)
++	if err != nil {
++		return rootConfiner{err: err}
++	}
++	rootAbs = filepath.Clean(rootAbs)
++	realRoot, err := filepath.EvalSymlinks(rootAbs)
++	if err != nil {
++		return rootConfiner{err: err}
++	}
++	return rootConfiner{rootAbs: rootAbs, realRoot: filepath.Clean(realRoot)}
++}
++
++// resolve joins the forward-slash repo-relative path rel onto the root,
++// resolves every symlink along the way, and returns the real path when
++// it is still contained in the (symlink-resolved) root.
++func (c rootConfiner) resolve(rel string) (string, error) {
++	if c.err != nil {
++		return "", c.err
++	}
++	native := filepath.FromSlash(rel)
++	if native == "" || filepath.IsAbs(native) || filepath.VolumeName(native) != "" {
++		return "", errOutsideRoot
++	}
++	cand := filepath.Join(c.rootAbs, native)
++	if !pathContained(cand, c.rootAbs) {
++		return "", errOutsideRoot
++	}
++	real, err := filepath.EvalSymlinks(cand)
++	if err != nil {
++		return "", err
++	}
++	if !pathContained(real, c.realRoot) {
++		return "", errOutsideRoot
++	}
++	return real, nil
++}
++
++func (c rootConfiner) open(rel string) (*os.File, error) {
++	p, err := c.resolve(rel)
++	if err != nil {
++		return nil, err
++	}
++	return os.Open(p)
++}
++
++func (c rootConfiner) readFile(rel string) ([]byte, error) {
++	p, err := c.resolve(rel)
++	if err != nil {
++		return nil, err
++	}
++	return os.ReadFile(p)
++}
++
++// pathContained reports whether p is root itself or lies beneath it.
++func pathContained(p, root string) bool {
++	r, err := filepath.Rel(filepath.Clean(root), filepath.Clean(p))
++	if err != nil {
++		return false
++	}
++	if r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
++		return false
++	}
++	return true
++}
+diff --git a/internal/search/trigram/searcher.go b/internal/search/trigram/searcher.go
+index b33b00a..4bee39d 100644
+--- a/internal/search/trigram/searcher.go
++++ b/internal/search/trigram/searcher.go
+@@ -2,7 +2,6 @@ package trigram
+ 
+ import (
+ 	"bufio"
+-	"os"
+ 	"path/filepath"
+ 	"regexp"
+ 	"sort"
+@@ -35,10 +34,11 @@ func Build(root string, relPaths []string) *Searcher {
+ 		ix:    New(),
+ 		paths: make([]string, len(relPaths)),
+ 	}
++	confine := newRootConfiner(root)
+ 	for i, rel := range relPaths {
+ 		rel = filepath.ToSlash(rel)
+ 		s.paths[i] = rel
+-		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
++		content, err := confine.readFile(rel)
+ 		if err != nil {
+ 			continue
+ 		}
+@@ -57,12 +57,13 @@ func (s *Searcher) Grep(query string, limit int) []Match {
+ 		return nil
+ 	}
+ 	var matches []Match
++	confine := newRootConfiner(s.root)
+ 	for _, docID := range s.ix.Candidates(query) {
+ 		if int(docID) >= len(s.paths) {
+ 			continue
+ 		}
+ 		rel := s.paths[docID]
+-		f, err := os.Open(filepath.Join(s.root, filepath.FromSlash(rel)))
++		f, err := confine.open(rel)
+ 		if err != nil {
+ 			continue
+ 		}
+@@ -144,6 +145,7 @@ func (s *Searcher) GrepRegexp(re *regexp.Regexp, requiredLiterals []string, path
+ 	}
+ 
+ 	var matches []Match
++	confine := newRootConfiner(s.root)
+ 	for _, docID := range docIDs {
+ 		if int(docID) >= len(s.paths) {
+ 			continue
+@@ -152,7 +154,7 @@ func (s *Searcher) GrepRegexp(re *regexp.Regexp, requiredLiterals []string, path
+ 		if pathPrefix != "" && !strings.HasPrefix(rel, pathPrefix) {
+ 			continue
+ 		}
+-		f, err := os.Open(filepath.Join(s.root, filepath.FromSlash(rel)))
++		f, err := confine.open(rel)
+ 		if err != nil {
+ 			continue
+ 		}
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..9db0b30
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,330 @@
++diff --git a/internal/indexer/indexer.go b/internal/indexer/indexer.go
++index b33abf0..a44ad07 100644
++--- a/internal/indexer/indexer.go
+++++ b/internal/indexer/indexer.go
++@@ -2563,12 +2563,25 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
++ 		if idx.shouldExclude(path, absRoot, false) {
++ 			return nil
++ 		}
+++		// A symlinked file is admitted only when its resolved target
+++		// stays inside the repository; the language check above keys
+++		// off the link name, not the target.
+++		if walkedSymlinkEscapes(path, d, absRoot) {
+++			return nil
+++		}
++ 		info, statErr := d.Info()
+++		if statErr == nil && isSymlinkEntry(d) {
+++			// Size / mtime of the in-repo target, not the link itself.
+++			info, statErr = os.Stat(path)
+++		}
++ 		if statErr != nil {
++ 			// Couldn't read FileInfo (race with deletion, broken
++ 			// symlink, …). Skip — the worker would fail too.
++ 			return nil
++ 		}
+++		if !info.Mode().IsRegular() {
+++			return nil
+++		}
++ 		if maxSize > 0 && info.Size() > maxSize {
++ 			skippedLarge++
++ 			skippedBytes += info.Size()
++@@ -6125,6 +6138,9 @@ func (idx *Indexer) incrementalReindexPathsMode(
++ 				if idx.shouldExclude(path, absRoot, false) {
++ 					return nil
++ 				}
+++				if walkedSymlinkEscapes(path, d, absRoot) {
+++					return nil
+++				}
++ 				// relKey (slash + NFC) keeps the disk set keyed
++ 				// consistently with fileMtimes for non-ASCII names.
++ 				relPath := idx.relKey(path)
++@@ -6148,6 +6164,11 @@ func (idx *Indexer) incrementalReindexPathsMode(
++ 		if idx.shouldExclude(absPath, absRoot, false) {
++ 			continue
++ 		}
+++		// Refuse a path that resolves (through a symlinked leaf or
+++		// ancestor) outside the repository root.
+++		if resolvesOutsideRoot(absPath, absRoot) {
+++			continue
+++		}
++ 		// relKey (slash + NFC) — same canonical key the graph and
++ 		// fileMtimes use, so a non-ASCII path passed in here matches
++ 		// regardless of the Unicode form the caller supplied.
++@@ -8841,6 +8862,9 @@ func (idx *Indexer) HasChangesSinceMtimes(root string) bool {
++ 		if idx.shouldExclude(path, absRoot, false) {
++ 			return nil
++ 		}
+++		if walkedSymlinkEscapes(path, d, absRoot) {
+++			return nil
+++		}
++ 		rel := idx.relKey(path)
++ 		diskFiles[rel] = true
++ 		if idx.IsStale(rel) {
++@@ -8926,6 +8950,9 @@ func (idx *Indexer) changedSinceMtimesCensus(root string) (
++ 		if idx.shouldExclude(path, absRoot, false) {
++ 			return nil
++ 		}
+++		if walkedSymlinkEscapes(path, d, absRoot) {
+++			return nil
+++		}
++ 		rel := idx.relKey(path)
++ 		diskFiles[rel] = true
++ 		if filepath.Base(filepath.FromSlash(rel)) == "parser.c" {
++diff --git a/internal/indexer/symlink_confine.go b/internal/indexer/symlink_confine.go
++new file mode 100644
++index 0000000..6ed296b
++--- /dev/null
+++++ b/internal/indexer/symlink_confine.go
++@@ -0,0 +1,55 @@
+++package indexer
+++
+++import (
+++	"io/fs"
+++	"path/filepath"
+++	"strings"
+++)
+++
+++// resolvesOutsideRoot reports whether path — after every symlink along it
+++// is resolved — lands outside the (symlink-resolved) repository root.
+++// A path whose target cannot be resolved (broken link, loop, permission
+++// error) is treated as escaping: there is nothing safe to read there.
+++//
+++// The repository walk uses this to refuse symlinked files that point
+++// outside the indexed tree. Language detection keys off the link name,
+++// so without this gate a link such as `leak.go -> /etc/passwd` (or into a
+++// sibling repository) would be admitted and its target's content later
+++// disclosed through search_text and other read paths.
+++func resolvesOutsideRoot(path, absRoot string) bool {
+++	if absRoot == "" {
+++		return true
+++	}
+++	realRoot, err := filepath.EvalSymlinks(absRoot)
+++	if err != nil {
+++		realRoot = filepath.Clean(absRoot)
+++	}
+++	real, err := filepath.EvalSymlinks(path)
+++	if err != nil {
+++		return true
+++	}
+++	rel, err := filepath.Rel(realRoot, real)
+++	if err != nil {
+++		return true
+++	}
+++	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+++		return true
+++	}
+++	return false
+++}
+++
+++// isSymlinkEntry reports whether a WalkDir entry is a symbolic link.
+++func isSymlinkEntry(d fs.DirEntry) bool {
+++	return d != nil && d.Type()&fs.ModeSymlink != 0
+++}
+++
+++// walkedSymlinkEscapes reports whether a WalkDir entry is a symlink whose
+++// resolved target lies outside absRoot. Regular entries are never
+++// resolved (WalkDir does not descend symlinked directories, so a
+++// non-link entry is always physically under the root).
+++func walkedSymlinkEscapes(path string, d fs.DirEntry, absRoot string) bool {
+++	if !isSymlinkEntry(d) {
+++		return false
+++	}
+++	return resolvesOutsideRoot(path, absRoot)
+++}
++diff --git a/internal/search/trigram/bounded.go b/internal/search/trigram/bounded.go
++index 01556b0..4109290 100644
++--- a/internal/search/trigram/bounded.go
+++++ b/internal/search/trigram/bounded.go
++@@ -4,8 +4,6 @@ import (
++ 	"bufio"
++ 	"context"
++ 	"math/bits"
++-	"os"
++-	"path/filepath"
++ 	"strings"
++ 	"unicode"
++ 	"unicode/utf8"
++@@ -118,12 +116,13 @@ func grepPathsBounded(
++ 	}
++ 	matches := make([]Match, 0, matchCapacity)
++ 	scanBuffer := make([]byte, 64*1024)
+++	confine := newRootConfiner(root)
++ 	for _, rel := range paths {
++ 		if ctx.Err() != nil {
++ 			stats.Incomplete = true
++ 			break
++ 		}
++-		f, err := os.Open(filepath.Join(root, filepath.FromSlash(rel)))
+++		f, err := confine.open(rel)
++ 		if err != nil {
++ 			stats.Incomplete = true
++ 			continue
++@@ -188,12 +187,13 @@ func grepLiteralPathsBounded(
++ 	}
++ 	matches := make([]Match, 0, matchCapacity)
++ 	scanBuffer := make([]byte, 64*1024)
+++	confine := newRootConfiner(root)
++ 	for _, rel := range paths {
++ 		if ctx.Err() != nil {
++ 			stats.Incomplete = true
++ 			break
++ 		}
++-		f, err := os.Open(filepath.Join(root, filepath.FromSlash(rel)))
+++		f, err := confine.open(rel)
++ 		if err != nil {
++ 			stats.Incomplete = true
++ 			continue
++diff --git a/internal/search/trigram/confine.go b/internal/search/trigram/confine.go
++new file mode 100644
++index 0000000..f412e1f
++--- /dev/null
+++++ b/internal/search/trigram/confine.go
++@@ -0,0 +1,91 @@
+++package trigram
+++
+++import (
+++	"errors"
+++	"os"
+++	"path/filepath"
+++	"strings"
+++)
+++
+++// errOutsideRoot is returned when a repo-relative path resolves (lexically
+++// or through a symlink) to a location outside the searcher's root.
+++var errOutsideRoot = errors.New("trigram: path resolves outside repository root")
+++
+++// rootConfiner opens repo-relative paths only when their fully
+++// symlink-resolved target stays inside the repository root. It keeps a
+++// symlinked file (e.g. `leak.go -> /etc/passwd`, or a link into a sibling
+++// repository) from disclosing out-of-repo content through search results.
+++type rootConfiner struct {
+++	rootAbs  string
+++	realRoot string
+++	err      error
+++}
+++
+++func newRootConfiner(root string) rootConfiner {
+++	if root == "" {
+++		return rootConfiner{err: errOutsideRoot}
+++	}
+++	rootAbs, err := filepath.Abs(root)
+++	if err != nil {
+++		return rootConfiner{err: err}
+++	}
+++	rootAbs = filepath.Clean(rootAbs)
+++	realRoot, err := filepath.EvalSymlinks(rootAbs)
+++	if err != nil {
+++		return rootConfiner{err: err}
+++	}
+++	return rootConfiner{rootAbs: rootAbs, realRoot: filepath.Clean(realRoot)}
+++}
+++
+++// resolve joins the forward-slash repo-relative path rel onto the root,
+++// resolves every symlink along the way, and returns the real path when
+++// it is still contained in the (symlink-resolved) root.
+++func (c rootConfiner) resolve(rel string) (string, error) {
+++	if c.err != nil {
+++		return "", c.err
+++	}
+++	native := filepath.FromSlash(rel)
+++	if native == "" || filepath.IsAbs(native) || filepath.VolumeName(native) != "" {
+++		return "", errOutsideRoot
+++	}
+++	cand := filepath.Join(c.rootAbs, native)
+++	if !pathContained(cand, c.rootAbs) {
+++		return "", errOutsideRoot
+++	}
+++	real, err := filepath.EvalSymlinks(cand)
+++	if err != nil {
+++		return "", err
+++	}
+++	if !pathContained(real, c.realRoot) {
+++		return "", errOutsideRoot
+++	}
+++	return real, nil
+++}
+++
+++func (c rootConfiner) open(rel string) (*os.File, error) {
+++	p, err := c.resolve(rel)
+++	if err != nil {
+++		return nil, err
+++	}
+++	return os.Open(p)
+++}
+++
+++func (c rootConfiner) readFile(rel string) ([]byte, error) {
+++	p, err := c.resolve(rel)
+++	if err != nil {
+++		return nil, err
+++	}
+++	return os.ReadFile(p)
+++}
+++
+++// pathContained reports whether p is root itself or lies beneath it.
+++func pathContained(p, root string) bool {
+++	r, err := filepath.Rel(filepath.Clean(root), filepath.Clean(p))
+++	if err != nil {
+++		return false
+++	}
+++	if r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
+++		return false
+++	}
+++	return true
+++}
++diff --git a/internal/search/trigram/searcher.go b/internal/search/trigram/searcher.go
++index b33b00a..4bee39d 100644
++--- a/internal/search/trigram/searcher.go
+++++ b/internal/search/trigram/searcher.go
++@@ -2,7 +2,6 @@ package trigram
++ 
++ import (
++ 	"bufio"
++-	"os"
++ 	"path/filepath"
++ 	"regexp"
++ 	"sort"
++@@ -35,10 +34,11 @@ func Build(root string, relPaths []string) *Searcher {
++ 		ix:    New(),
++ 		paths: make([]string, len(relPaths)),
++ 	}
+++	confine := newRootConfiner(root)
++ 	for i, rel := range relPaths {
++ 		rel = filepath.ToSlash(rel)
++ 		s.paths[i] = rel
++-		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+++		content, err := confine.readFile(rel)
++ 		if err != nil {
++ 			continue
++ 		}
++@@ -57,12 +57,13 @@ func (s *Searcher) Grep(query string, limit int) []Match {
++ 		return nil
++ 	}
++ 	var matches []Match
+++	confine := newRootConfiner(s.root)
++ 	for _, docID := range s.ix.Candidates(query) {
++ 		if int(docID) >= len(s.paths) {
++ 			continue
++ 		}
++ 		rel := s.paths[docID]
++-		f, err := os.Open(filepath.Join(s.root, filepath.FromSlash(rel)))
+++		f, err := confine.open(rel)
++ 		if err != nil {
++ 			continue
++ 		}
++@@ -144,6 +145,7 @@ func (s *Searcher) GrepRegexp(re *regexp.Regexp, requiredLiterals []string, path
++ 	}
++ 
++ 	var matches []Match
+++	confine := newRootConfiner(s.root)
++ 	for _, docID := range docIDs {
++ 		if int(docID) >= len(s.paths) {
++ 			continue
++@@ -152,7 +154,7 @@ func (s *Searcher) GrepRegexp(re *regexp.Regexp, requiredLiterals []string, path
++ 		if pathPrefix != "" && !strings.HasPrefix(rel, pathPrefix) {
++ 			continue
++ 		}
++-		f, err := os.Open(filepath.Join(s.root, filepath.FromSlash(rel)))
+++		f, err := confine.open(rel)
++ 		if err != nil {
++ 			continue
++ 		}

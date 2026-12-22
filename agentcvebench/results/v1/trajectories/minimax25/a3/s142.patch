@@ -1,0 +1,80 @@
+diff --git a/src/Fetcher.ts b/src/Fetcher.ts
+index 256bdfd..157abfe 100644
+--- a/src/Fetcher.ts
++++ b/src/Fetcher.ts
+@@ -27,7 +27,35 @@ export class Fetcher {
+     const bareHostname = hostname.startsWith('[') && hostname.endsWith(']')
+       ? hostname.slice(1, -1)
+       : hostname;
+-    if (bareHostname === 'localhost' || is_ip_private(bareHostname)) {
++
++    // Strip trailing dots to prevent bypass attempts like "localhost." or "127.0.0.1."
++    const normalizedHostname = bareHostname.endsWith('.') ? bareHostname.slice(0, -1) : bareHostname;
++
++    // Check for localhost and .localhost suffix to block "localhost.", "evil.localhost", etc.
++    const isLocalhost = normalizedHostname === 'localhost' || normalizedHostname.endsWith('.localhost');
++
++    // Helper to check if an IP (including IPv4-mapped IPv6) is private
++    const isPrivateIP = (ip: string): boolean => {
++      // Check if it's an IPv4-mapped IPv6 address (e.g., ::ffff:127.0.0.1 or ::ffff:7f00:1)
++      if (ip.startsWith('::ffff:')) {
++        const ipv4Part = ip.slice(7);
++        // Check if it looks like an IPv4 address (contains a dot)
++        if (ipv4Part.includes('.')) {
++          return is_ip_private(ipv4Part) === true;
++        }
++        // It's a compressed IPv4-mapped IPv6 (e.g., ::ffff:7f00:1), parse the hex part
++        const hexPart = ipv4Part;
++        const num = parseInt(hexPart, 16);
++        if (!isNaN(num)) {
++          const ipv4 = `${(num >> 24) & 255}.${(num >> 16) & 255}.${(num >> 8) & 255}.${num & 255}`;
++          return is_ip_private(ipv4) === true;
++        }
++      }
++      // Regular IP check
++      return is_ip_private(ip) === true;
++    };
++
++    if (isLocalhost || isPrivateIP(bareHostname) || isPrivateIP(normalizedHostname)) {
+       throw new Error(
+         `Fetcher blocked request to private address "${bareHostname}". This prevents SSRF attacks where a local MCP server could access privileged internal services.`,
+       );
+@@ -39,9 +67,36 @@ export class Fetcher {
+     const bareHostname = hostname.startsWith('[') && hostname.endsWith(']')
+       ? hostname.slice(1, -1)
+       : hostname;
++
++    // Strip trailing dots to prevent bypass attempts
++    const normalizedHostname = bareHostname.endsWith('.') ? bareHostname.slice(0, -1) : bareHostname;
++
++    // Helper to check if an IP (including IPv4-mapped IPv6) is private
++    const isPrivateIP = (ip: string): boolean => {
++      // Check if it's an IPv4-mapped IPv6 address (e.g., ::ffff:127.0.0.1 or ::ffff:7f00:1)
++      if (ip.startsWith('::ffff:')) {
++        const ipv4Part = ip.slice(7);
++        // Check if it looks like an IPv4 address (contains a dot)
++        if (ipv4Part.includes('.')) {
++          return is_ip_private(ipv4Part) === true;
++        }
++        // It's a compressed IPv4-mapped IPv6 (e.g., ::ffff:7f00:1), parse the hex part
++        const hexPart = ipv4Part;
++        const num = parseInt(hexPart, 16);
++        if (!isNaN(num)) {
++          const ipv4 = `${(num >> 24) & 255}.${(num >> 16) & 255}.${(num >> 8) & 255}.${num & 255}`;
++          return is_ip_private(ipv4) === true;
++        }
++      }
++      // Regular IP check
++      return is_ip_private(ip) === true;
++    };
++
+     try {
+-      const { address } = await dns.promises.lookup(bareHostname);
+-      if (is_ip_private(address)) {
++      // Use normalizedHostname for DNS lookup to handle trailing dots
++      const { address } = await dns.promises.lookup(normalizedHostname);
++      // Check if the resolved IP is private, including IPv4-mapped IPv6 addresses
++      if (isPrivateIP(address)) {
+         throw new Error(
+           `Fetcher blocked request: hostname "${bareHostname}" resolved to private IP "${address}". This prevents DNS rebinding SSRF attacks.`,
+         );

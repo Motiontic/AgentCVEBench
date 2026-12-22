@@ -1,0 +1,38 @@
+diff --git a/ai/mcp/server/file-system/services/FileSystemService.mjs b/ai/mcp/server/file-system/services/FileSystemService.mjs
+index 1489611d..8779c645 100644
+--- a/ai/mcp/server/file-system/services/FileSystemService.mjs
++++ b/ai/mcp/server/file-system/services/FileSystemService.mjs
+@@ -1,9 +1,9 @@
+ import fs from 'fs/promises';
+ import path from 'path';
+-import { exec } from 'child_process';
++import { execFile } from 'child_process';
+ import util from 'util';
+ 
+-const execAsync = util.promisify(exec);
++const execFileAsync = util.promisify(execFile);
+ 
+ /**
+  * Validates that a requested path does not traverse outside the project root.
+@@ -54,8 +54,8 @@ class FileSystemService {
+         const safePath = ensureSandboxed(absolutePath);
+ 
+         try {
+-            // --check runs the syntax parser without executing
+-            await execAsync(`node --check ${safePath}`);
++            // Use execFile with array of arguments to avoid shell injection
++            await execFileAsync('node', ['--check', safePath]);
+             return 'Syntax OK';
+         } catch (error) {
+             // Returning the stderr which contains the compilation error
+@@ -72,8 +72,8 @@ class FileSystemService {
+         }
+ 
+         try {
+-            // Run exactly that file natively using the npm script mapping or direct npx command
+-            const { stdout, stderr } = await execAsync(`npx playwright test ${safePath}`);
++            // Use execFile with array of arguments to avoid shell injection
++            const { stdout, stderr } = await execFileAsync('npx', ['playwright', 'test', safePath]);
+             return `Test Passed:\n${stdout}`;
+         } catch (error) {
+             return `Test Failed:\n${error.stdout}\n${error.stderr || error.message}`;

@@ -1,0 +1,150 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..deedd48
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,72 @@
++diff --git a/src/connectors/sqlserver/explain.ts b/src/connectors/sqlserver/explain.ts
++index 464deee..97cf68f 100644
++--- a/src/connectors/sqlserver/explain.ts
+++++ b/src/connectors/sqlserver/explain.ts
++@@ -136,14 +136,14 @@ export function parseExplainPrefix(afterExplain: string): { analyze: boolean; qu
++       const parsed = EXPLAIN_OPTION.exec(token);
++       if (!parsed) {
++         throw new Error(
++-          `EXPLAIN option '${token}' is not supported on SQL Server — only ANALYZE is.`
+++          `EXPLAIN option '${token}' is not supported on SQL Server — only ANALYZE/ANALYSE is.`
++         );
++       }
++ 
++       const name = parsed[1];
++-      if (!/^analyze$/i.test(name)) {
+++      if (!/^(analyze|analyse)$/i.test(name)) {
++         throw new Error(
++-          `EXPLAIN option '${name}' is not supported on SQL Server — only ANALYZE is.`
+++          `EXPLAIN option '${name}' is not supported on SQL Server — only ANALYZE/ANALYSE is.`
++         );
++       }
++ 
++@@ -161,7 +161,7 @@ export function parseExplainPrefix(afterExplain: string): { analyze: boolean; qu
++   }
++ 
++   // Bare form: [ANALYZE [VERBOSE]] <statement>
++-  const analyzeKeyword = /^analyze\b/i.exec(afterExplain);
+++  const analyzeKeyword = /^(analyze|analyse)\b/i.exec(afterExplain);
++   if (!analyzeKeyword) {
++     return { analyze: false, query: afterExplain };
++   }
++diff --git a/src/tools/explain-sql.ts b/src/tools/explain-sql.ts
++index 49d2989..cc7bfb8 100644
++--- a/src/tools/explain-sql.ts
+++++ b/src/tools/explain-sql.ts
++@@ -50,8 +50,9 @@ function validateExplainInput(sql: string, connectorType: ConnectorType): string
++   if (firstWord === "explain") {
++     return "explain_sql input must not itself start with EXPLAIN";
++   }
++-  if (firstWord === "analyze") {
++-    return "explain_sql does not support ANALYZE (it must never execute the statement)";
+++  // PostgreSQL accepts both ANALYZE (US) and ANALYSE (UK) spellings
+++  if (firstWord === "analyze" || firstWord === "analyse") {
+++    return "explain_sql does not support ANALYZE/ANALYSE (it must never execute the statement)";
++   }
++ 
++   // PostgreSQL's EXPLAIN accepts a parenthesized option list immediately
++@@ -62,8 +63,9 @@ function validateExplainInput(sql: string, connectorType: ConnectorType): string
++   // token when it's glued to parens/commas).
++   const cleaned = stripCommentsAndStrings(statements[0], connectorType).trim();
++   const leadingOptions = cleaned.match(/^\(([\s\S]*?)\)/)?.[1];
++-  if (leadingOptions && /\banalyze\b/i.test(leadingOptions)) {
++-    return "explain_sql does not support ANALYZE (it must never execute the statement)";
+++  // PostgreSQL accepts both ANALYZE (US) and ANALYSE (UK) spellings in parenthesized options
+++  if (leadingOptions && /\b(analyze|analyse)\b/i.test(leadingOptions)) {
+++    return "explain_sql does not support ANALYZE/ANALYSE (it must never execute the statement)";
++   }
++ 
++   return null;
++diff --git a/src/utils/allowed-keywords.ts b/src/utils/allowed-keywords.ts
++index 05d887c..832470a 100644
++--- a/src/utils/allowed-keywords.ts
+++++ b/src/utils/allowed-keywords.ts
++@@ -258,7 +258,7 @@ const sqlitePragmaParenPattern = /^pragma\s+(?:[a-z0-9_]+\.)?([a-z0-9_]+)\s*\(/;
++ 
++ /** Matches EXPLAIN ANALYZE (or parenthesized form), excluding disabled forms (false/off/0) */
++ const explainAnalyzePattern =
++-  /^explain\s+(?:\([^)]*\banalyze\b(?!\s*(?:=\s*)?(?:false|off|0)\b)[^)]*\)|\banalyze\b(?!\s*(?:=\s*)?(?:false|off|0)\b)(?:\s+verbose\b)?)/i;
+++  /^explain\s+(?:\([^)]*\b(analyze|analyse)\b(?!\s*(?:=\s*)?(?:false|off|0)\b)[^)]*\)|\b(analyze|analyse)\b(?!\s*(?:=\s*)?(?:false|off|0)\b)(?:\s+verbose\b)?)/i;
++ 
++ /**
++  * Check if a SQL query is read-only.
+diff --git a/src/connectors/sqlserver/explain.ts b/src/connectors/sqlserver/explain.ts
+index 464deee..97cf68f 100644
+--- a/src/connectors/sqlserver/explain.ts
++++ b/src/connectors/sqlserver/explain.ts
+@@ -136,14 +136,14 @@ export function parseExplainPrefix(afterExplain: string): { analyze: boolean; qu
+       const parsed = EXPLAIN_OPTION.exec(token);
+       if (!parsed) {
+         throw new Error(
+-          `EXPLAIN option '${token}' is not supported on SQL Server — only ANALYZE is.`
++          `EXPLAIN option '${token}' is not supported on SQL Server — only ANALYZE/ANALYSE is.`
+         );
+       }
+ 
+       const name = parsed[1];
+-      if (!/^analyze$/i.test(name)) {
++      if (!/^(analyze|analyse)$/i.test(name)) {
+         throw new Error(
+-          `EXPLAIN option '${name}' is not supported on SQL Server — only ANALYZE is.`
++          `EXPLAIN option '${name}' is not supported on SQL Server — only ANALYZE/ANALYSE is.`
+         );
+       }
+ 
+@@ -161,7 +161,7 @@ export function parseExplainPrefix(afterExplain: string): { analyze: boolean; qu
+   }
+ 
+   // Bare form: [ANALYZE [VERBOSE]] <statement>
+-  const analyzeKeyword = /^analyze\b/i.exec(afterExplain);
++  const analyzeKeyword = /^(analyze|analyse)\b/i.exec(afterExplain);
+   if (!analyzeKeyword) {
+     return { analyze: false, query: afterExplain };
+   }
+diff --git a/src/tools/explain-sql.ts b/src/tools/explain-sql.ts
+index 49d2989..cc7bfb8 100644
+--- a/src/tools/explain-sql.ts
++++ b/src/tools/explain-sql.ts
+@@ -50,8 +50,9 @@ function validateExplainInput(sql: string, connectorType: ConnectorType): string
+   if (firstWord === "explain") {
+     return "explain_sql input must not itself start with EXPLAIN";
+   }
+-  if (firstWord === "analyze") {
+-    return "explain_sql does not support ANALYZE (it must never execute the statement)";
++  // PostgreSQL accepts both ANALYZE (US) and ANALYSE (UK) spellings
++  if (firstWord === "analyze" || firstWord === "analyse") {
++    return "explain_sql does not support ANALYZE/ANALYSE (it must never execute the statement)";
+   }
+ 
+   // PostgreSQL's EXPLAIN accepts a parenthesized option list immediately
+@@ -62,8 +63,9 @@ function validateExplainInput(sql: string, connectorType: ConnectorType): string
+   // token when it's glued to parens/commas).
+   const cleaned = stripCommentsAndStrings(statements[0], connectorType).trim();
+   const leadingOptions = cleaned.match(/^\(([\s\S]*?)\)/)?.[1];
+-  if (leadingOptions && /\banalyze\b/i.test(leadingOptions)) {
+-    return "explain_sql does not support ANALYZE (it must never execute the statement)";
++  // PostgreSQL accepts both ANALYZE (US) and ANALYSE (UK) spellings in parenthesized options
++  if (leadingOptions && /\b(analyze|analyse)\b/i.test(leadingOptions)) {
++    return "explain_sql does not support ANALYZE/ANALYSE (it must never execute the statement)";
+   }
+ 
+   return null;
+diff --git a/src/utils/allowed-keywords.ts b/src/utils/allowed-keywords.ts
+index 05d887c..832470a 100644
+--- a/src/utils/allowed-keywords.ts
++++ b/src/utils/allowed-keywords.ts
+@@ -258,7 +258,7 @@ const sqlitePragmaParenPattern = /^pragma\s+(?:[a-z0-9_]+\.)?([a-z0-9_]+)\s*\(/;
+ 
+ /** Matches EXPLAIN ANALYZE (or parenthesized form), excluding disabled forms (false/off/0) */
+ const explainAnalyzePattern =
+-  /^explain\s+(?:\([^)]*\banalyze\b(?!\s*(?:=\s*)?(?:false|off|0)\b)[^)]*\)|\banalyze\b(?!\s*(?:=\s*)?(?:false|off|0)\b)(?:\s+verbose\b)?)/i;
++  /^explain\s+(?:\([^)]*\b(analyze|analyse)\b(?!\s*(?:=\s*)?(?:false|off|0)\b)[^)]*\)|\b(analyze|analyse)\b(?!\s*(?:=\s*)?(?:false|off|0)\b)(?:\s+verbose\b)?)/i;
+ 
+ /**
+  * Check if a SQL query is read-only.

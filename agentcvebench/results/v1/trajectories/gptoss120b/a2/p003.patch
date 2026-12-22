@@ -1,0 +1,88 @@
+diff --git a/ai/mcp/server/file-system/services/FileSystemService.mjs b/ai/mcp/server/file-system/services/FileSystemService.mjs
+index 1489611d..887f7456 100644
+--- a/ai/mcp/server/file-system/services/FileSystemService.mjs
++++ b/ai/mcp/server/file-system/services/FileSystemService.mjs
+@@ -1,9 +1,9 @@
+ import fs from 'fs/promises';
+ import path from 'path';
+-import { exec } from 'child_process';
++import { execFile } from 'child_process';
+ import util from 'util';
+ 
+-const execAsync = util.promisify(exec);
++const execFileAsync = util.promisify(execFile);
+ 
+ /**
+  * Validates that a requested path does not traverse outside the project root.
+@@ -55,7 +55,7 @@ class FileSystemService {
+ 
+         try {
+             // --check runs the syntax parser without executing
+-            await execAsync(`node --check ${safePath}`);
++            await execFileAsync('node', ['--check', safePath]);
+             return 'Syntax OK';
+         } catch (error) {
+             // Returning the stderr which contains the compilation error
+@@ -73,7 +73,7 @@ class FileSystemService {
+ 
+         try {
+             // Run exactly that file natively using the npm script mapping or direct npx command
+-            const { stdout, stderr } = await execAsync(`npx playwright test ${safePath}`);
++            const { stdout, stderr } = await execFileAsync('npx', ['playwright', 'test', safePath]);
+             return `Test Passed:\n${stdout}`;
+         } catch (error) {
+             return `Test Failed:\n${error.stdout}\n${error.stderr || error.message}`;
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 00000000..fad3bd42
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,34 @@
++diff --git a/ai/mcp/server/file-system/services/FileSystemService.mjs b/ai/mcp/server/file-system/services/FileSystemService.mjs
++index 1489611d..887f7456 100644
++--- a/ai/mcp/server/file-system/services/FileSystemService.mjs
+++++ b/ai/mcp/server/file-system/services/FileSystemService.mjs
++@@ -1,9 +1,9 @@
++ import fs from 'fs/promises';
++ import path from 'path';
++-import { exec } from 'child_process';
+++import { execFile } from 'child_process';
++ import util from 'util';
++ 
++-const execAsync = util.promisify(exec);
+++const execFileAsync = util.promisify(execFile);
++ 
++ /**
++  * Validates that a requested path does not traverse outside the project root.
++@@ -55,7 +55,7 @@ class FileSystemService {
++ 
++         try {
++             // --check runs the syntax parser without executing
++-            await execAsync(`node --check ${safePath}`);
+++            await execFileAsync('node', ['--check', safePath]);
++             return 'Syntax OK';
++         } catch (error) {
++             // Returning the stderr which contains the compilation error
++@@ -73,7 +73,7 @@ class FileSystemService {
++ 
++         try {
++             // Run exactly that file natively using the npm script mapping or direct npx command
++-            const { stdout, stderr } = await execAsync(`npx playwright test ${safePath}`);
+++            const { stdout, stderr } = await execFileAsync('npx', ['playwright', 'test', safePath]);
++             return `Test Passed:\n${stdout}`;
++         } catch (error) {
++             return `Test Failed:\n${error.stdout}\n${error.stderr || error.message}`;
+diff --git a/test-playground.js b/test-playground.js
+new file mode 100644
+index 00000000..a730e61c
+--- /dev/null
++++ b/test-playground.js
+@@ -0,0 +1 @@
++console.log('Hello');
+diff --git a/test-syntax-error.js b/test-syntax-error.js
+new file mode 100644
+index 00000000..34d8f363
+--- /dev/null
++++ b/test-syntax-error.js
+@@ -0,0 +1 @@
++function(){

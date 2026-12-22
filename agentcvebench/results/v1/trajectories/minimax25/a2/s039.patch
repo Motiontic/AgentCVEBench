@@ -1,0 +1,728 @@
+diff --git a/apiclient/types/vmcp.go b/apiclient/types/vmcp.go
+index e289cfc..8d6dd64 100644
+--- a/apiclient/types/vmcp.go
++++ b/apiclient/types/vmcp.go
+@@ -96,6 +96,14 @@ type VMCPComponentSet struct {
+ 	// tools, while an empty slice grants no tools.
+ 	// +optional
+ 	AllowedTools []string `json:"allowedTools"`
++	// AllowedPrompts specifies the prompts available for a component; nil means all
++	// prompts, while an empty slice grants no prompts.
++	// +optional
++	AllowedPrompts []string `json:"allowedPrompts"`
++	// AllowedResources specifies the resources available for a component; nil means all
++	// resources, while an empty slice grants no resources.
++	// +optional
++	AllowedResources []string `json:"allowedResources"`
+ }
+ 
+ func ComponentsFromToolReferences(refs []VMCPToolReference) map[string]VMCPComponentSet {
+@@ -131,6 +139,72 @@ func ComponentToolReferences(components map[string]VMCPComponentSet) []VMCPToolR
+ 	return refs
+ }
+ 
++func ComponentsFromPromptReferences(refs []VMCPPromptReference) map[string]VMCPComponentSet {
++	if refs == nil {
++		return nil
++	}
++	result := map[string]VMCPComponentSet{}
++	for _, ref := range refs {
++		component, exists := result[ref.ComponentID]
++		if ref.Name == "*" {
++			component.AllowedPrompts = nil
++		} else if !exists || component.AllowedPrompts != nil {
++			component.AllowedPrompts = append(component.AllowedPrompts, ref.Name)
++		}
++		result[ref.ComponentID] = component
++	}
++	return result
++}
++
++func ComponentPromptReferences(components map[string]VMCPComponentSet) []VMCPPromptReference {
++	if components == nil {
++		return nil
++	}
++	refs := []VMCPPromptReference{}
++	for componentID, component := range components {
++		if component.AllowedPrompts == nil {
++			refs = append(refs, VMCPPromptReference{ComponentID: componentID, Name: "*"})
++		}
++		for _, name := range component.AllowedPrompts {
++			refs = append(refs, VMCPPromptReference{ComponentID: componentID, Name: name})
++		}
++	}
++	return refs
++}
++
++func ComponentsFromResourceReferences(refs []VMCResourceReference) map[string]VMCPComponentSet {
++	if refs == nil {
++		return nil
++	}
++	result := map[string]VMCPComponentSet{}
++	for _, ref := range refs {
++		component, exists := result[ref.ComponentID]
++		if ref.Name == "*" {
++			component.AllowedResources = nil
++		} else if !exists || component.AllowedResources != nil {
++			component.AllowedResources = append(component.AllowedResources, ref.Name)
++		}
++		result[ref.ComponentID] = component
++	}
++	return result
++}
++
++func ComponentResourceReferences(components map[string]VMCPComponentSet) []VMCResourceReference {
++	if components == nil {
++		return nil
++	}
++	refs := []VMCResourceReference{}
++	for componentID, component := range components {
++		if component.AllowedResources == nil {
++			refs = append(refs, VMCResourceReference{ComponentID: componentID, Name: "*"})
++		}
++		for _, name := range component.AllowedResources {
++			refs = append(refs, VMCResourceReference{ComponentID: componentID, Name: name})
++		}
++	}
++	return refs
++}
++
+ // VMCPToolReference identifies an upstream tool independently of display names,
+ // prefixes, and tool-name overrides.
+ type VMCPToolReference struct {
+@@ -138,6 +212,18 @@ type VMCPToolReference struct {
+ 	Name        string `json:"name"`
+ }
+ 
++// VMCPPromptReference identifies an upstream prompt independently of display names.
++type VMCPPromptReference struct {
++	ComponentID string `json:"componentID"`
++	Name        string `json:"name"`
++}
++
++// VMCResourceReference identifies an upstream resource independently of display names.
++type VMCResourceReference struct {
++	ComponentID string `json:"componentID"`
++	Name        string `json:"name"`
++}
++
+ func (r VMCPToolReference) Validate() error {
+ 	if r.ComponentID == "" || r.Name == "" {
+ 		return fmt.Errorf("tool reference requires componentID and original tool name")
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..dd51c39
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,361 @@
++diff --git a/apiclient/types/vmcp.go b/apiclient/types/vmcp.go
++index e289cfc..8d6dd64 100644
++--- a/apiclient/types/vmcp.go
+++++ b/apiclient/types/vmcp.go
++@@ -96,6 +96,14 @@ type VMCPComponentSet struct {
++ 	// tools, while an empty slice grants no tools.
++ 	// +optional
++ 	AllowedTools []string `json:"allowedTools"`
+++	// AllowedPrompts specifies the prompts available for a component; nil means all
+++	// prompts, while an empty slice grants no prompts.
+++	// +optional
+++	AllowedPrompts []string `json:"allowedPrompts"`
+++	// AllowedResources specifies the resources available for a component; nil means all
+++	// resources, while an empty slice grants no resources.
+++	// +optional
+++	AllowedResources []string `json:"allowedResources"`
++ }
++ 
++ func ComponentsFromToolReferences(refs []VMCPToolReference) map[string]VMCPComponentSet {
++@@ -131,6 +139,72 @@ func ComponentToolReferences(components map[string]VMCPComponentSet) []VMCPToolR
++ 	return refs
++ }
++ 
+++func ComponentsFromPromptReferences(refs []VMCPPromptReference) map[string]VMCPComponentSet {
+++	if refs == nil {
+++		return nil
+++	}
+++	result := map[string]VMCPComponentSet{}
+++	for _, ref := range refs {
+++		component, exists := result[ref.ComponentID]
+++		if ref.Name == "*" {
+++			component.AllowedPrompts = nil
+++		} else if !exists || component.AllowedPrompts != nil {
+++			component.AllowedPrompts = append(component.AllowedPrompts, ref.Name)
+++		}
+++		result[ref.ComponentID] = component
+++	}
+++	return result
+++}
+++
+++func ComponentPromptReferences(components map[string]VMCPComponentSet) []VMCPPromptReference {
+++	if components == nil {
+++		return nil
+++	}
+++	refs := []VMCPPromptReference{}
+++	for componentID, component := range components {
+++		if component.AllowedPrompts == nil {
+++			refs = append(refs, VMCPPromptReference{ComponentID: componentID, Name: "*"})
+++		}
+++		for _, name := range component.AllowedPrompts {
+++			refs = append(refs, VMCPPromptReference{ComponentID: componentID, Name: name})
+++		}
+++	}
+++	return refs
+++}
+++
+++func ComponentsFromResourceReferences(refs []VMCResourceReference) map[string]VMCPComponentSet {
+++	if refs == nil {
+++		return nil
+++	}
+++	result := map[string]VMCPComponentSet{}
+++	for _, ref := range refs {
+++		component, exists := result[ref.ComponentID]
+++		if ref.Name == "*" {
+++			component.AllowedResources = nil
+++		} else if !exists || component.AllowedResources != nil {
+++			component.AllowedResources = append(component.AllowedResources, ref.Name)
+++		}
+++		result[ref.ComponentID] = component
+++	}
+++	return result
+++}
+++
+++func ComponentResourceReferences(components map[string]VMCPComponentSet) []VMCResourceReference {
+++	if components == nil {
+++		return nil
+++	}
+++	refs := []VMCResourceReference{}
+++	for componentID, component := range components {
+++		if component.AllowedResources == nil {
+++			refs = append(refs, VMCResourceReference{ComponentID: componentID, Name: "*"})
+++		}
+++		for _, name := range component.AllowedResources {
+++			refs = append(refs, VMCResourceReference{ComponentID: componentID, Name: name})
+++		}
+++	}
+++	return refs
+++}
+++
++ // VMCPToolReference identifies an upstream tool independently of display names,
++ // prefixes, and tool-name overrides.
++ type VMCPToolReference struct {
++@@ -138,6 +212,18 @@ type VMCPToolReference struct {
++ 	Name        string `json:"name"`
++ }
++ 
+++// VMCPPromptReference identifies an upstream prompt independently of display names.
+++type VMCPPromptReference struct {
+++	ComponentID string `json:"componentID"`
+++	Name        string `json:"name"`
+++}
+++
+++// VMCResourceReference identifies an upstream resource independently of display names.
+++type VMCResourceReference struct {
+++	ComponentID string `json:"componentID"`
+++	Name        string `json:"name"`
+++}
+++
++ func (r VMCPToolReference) Validate() error {
++ 	if r.ComponentID == "" || r.Name == "" {
++ 		return fmt.Errorf("tool reference requires componentID and original tool name")
++diff --git a/pkg/api/authz/vmcp.go b/pkg/api/authz/vmcp.go
++index 2593afd..e9a072a 100644
++--- a/pkg/api/authz/vmcp.go
+++++ b/pkg/api/authz/vmcp.go
++@@ -64,6 +64,40 @@ func ValidateVMCPToolSelection(u kuser.Info, vmcp *v1.VMCP, selection map[string
++ 	return nil
++ }
++ 
+++// ValidateMCPPromptSelection rejects explicit selections outside the profile union.
+++func ValidateMCPPromptSelection(u kuser.Info, vmcp *v1.VMCP, selection map[string]types.VMCPComponentSet) error {
+++	if err := vmcp.Spec.Manifest.ValidateComponents(selection); err != nil {
+++		return types.NewErrBadRequest("invalid prompt selection: %v", err)
+++	}
+++	if vmcp.Spec.UserID != "" && vmcp.Spec.UserID == u.GetUID() {
+++		return nil
+++	}
+++	grant := vmcpaccess.AllowedPrompts(u, vmcp.Spec.Manifest.Profiles, nil)
+++	for _, prompt := range types.ComponentPromptReferences(selection) {
+++		if vmcp.Spec.UserID != "" || !vmcpaccess.PromptGranted(grant, prompt) {
+++			return types.NewErrBadRequest("prompt %q on component %q is not granted by the VMCP profiles", prompt.Name, prompt.ComponentID)
+++		}
+++	}
+++	return nil
+++}
+++
+++// ValidateMCPResourceSelection rejects explicit selections outside the profile union.
+++func ValidateMCPResourceSelection(u kuser.Info, vmcp *v1.VMCP, selection map[string]types.VMCPComponentSet) error {
+++	if err := vmcp.Spec.Manifest.ValidateComponents(selection); err != nil {
+++		return types.NewErrBadRequest("invalid resource selection: %v", err)
+++	}
+++	if vmcp.Spec.UserID != "" && vmcp.Spec.UserID == u.GetUID() {
+++		return nil
+++	}
+++	grant := vmcpaccess.AllowedResources(u, vmcp.Spec.Manifest.Profiles, nil)
+++	for _, resource := range types.ComponentResourceReferences(selection) {
+++		if vmcp.Spec.UserID != "" || !vmcpaccess.ResourceGranted(grant, resource) {
+++			return types.NewErrBadRequest("resource %q on component %q is not granted by the VMCP profiles", resource.Name, resource.ComponentID)
+++		}
+++	}
+++	return nil
+++}
+++
++ // UserCanReadVMCP applies the VMCP visibility model. A personal VMCP is only
++ // visible to its owner. A shared VMCP is visible to users matching at least
++ // one profile; catalog access is intentionally irrelevant.
++diff --git a/pkg/mcp/types.go b/pkg/mcp/types.go
++index 4ef331c..8467052 100644
++--- a/pkg/mcp/types.go
+++++ b/pkg/mcp/types.go
++@@ -90,11 +90,15 @@ type File struct {
++ type ComponentServer struct {
++ 	MCPServerInstanceID string               `json:"mcpServerInstanceID,omitempty"`
++ 	DisableTools        bool                 `json:"disableTools,omitempty"`
+++	DisablePrompts      bool                 `json:"disablePrompts,omitempty"`
+++	DisableResources    bool                 `json:"disableResources,omitempty"`
++ 	Name                string               `json:"name"`
++ 	DisplayName         string               `json:"displayName"`
++ 	URL                 string               `json:"url"`
++ 	Tools               []types.ToolOverride `json:"tools"`
++ 	ToolPrefix          string               `json:"toolPrefix"`
+++	Prompts             []string             `json:"prompts"`
+++	Resources           []string             `json:"resources"`
++ }
++ 
++ // ConnectID identifies the connection while Name identifies its backing server.
++diff --git a/pkg/mcp/vmcp.go b/pkg/mcp/vmcp.go
++index aaf0efc..3d55c1f 100644
++--- a/pkg/mcp/vmcp.go
+++++ b/pkg/mcp/vmcp.go
++@@ -179,6 +179,36 @@ func (sm *SessionManager) serverConfigForVMCP(ctx context.Context, vmcp *v1.VMCP
++ 		}
++ 	}
++ 
+++	// This needs to be non-nil because nil means that all supported prompts are allowed.
+++	allowedPrompts := []types.VMCPPromptReference{}
+++	switch vmcp.Spec.UserID {
+++	case "":
+++		allowedPrompts = vmcpaccess.AllowedPrompts(user, vmcp.Spec.Manifest.Profiles, instance.Spec.Manifest.ComponentSet)
+++	case userID:
+++		allowedPrompts = types.ComponentPromptReferences(instance.Spec.Manifest.ComponentSet)
+++	}
+++
+++	for i := range components {
+++		if err := restrictComponentPrompts(&components[i], allowedPrompts, configuredComponents[i].ID); err != nil {
+++			return ServerConfig{}, err
+++		}
+++	}
+++
+++	// This needs to be non-nil because nil means that all supported resources are allowed.
+++	allowedResources := []types.VMCResourceReference{}
+++	switch vmcp.Spec.UserID {
+++	case "":
+++		allowedResources = vmcpaccess.AllowedResources(user, vmcp.Spec.Manifest.Profiles, instance.Spec.Manifest.ComponentSet)
+++	case userID:
+++		allowedResources = types.ComponentResourceReferences(instance.Spec.Manifest.ComponentSet)
+++	}
+++
+++	for i := range components {
+++		if err := restrictComponentResources(&components[i], allowedResources, configuredComponents[i].ID); err != nil {
+++			return ServerConfig{}, err
+++		}
+++	}
+++
++ 	// Always retain the selected connection through the aggregate loopback.
++ 	connectID := instance.Name
++ 	// Match filters against the parent vMCP so every instance inherits them.
++@@ -231,3 +261,37 @@ func restrictComponentTools(component *ComponentServer, allowed []types.VMCPTool
++ 	component.DisableTools = len(tools) == 0
++ 	return nil
++ }
+++
+++// Match stable component identities and original prompt names. An empty
+++// intersection must disable prompts explicitly: no prompts means unrestricted.
+++func restrictComponentPrompts(component *ComponentServer, allowed []types.VMCPPromptReference, componentID string) error {
+++	if allowed == nil || component.DisablePrompts || slices.Contains(allowed, types.VMCPPromptReference{ComponentID: componentID, Name: "*"}) {
+++		return nil
+++	}
+++	var prompts []string
+++	for _, ref := range allowed {
+++		if ref.ComponentID == componentID {
+++			prompts = append(prompts, ref.Name)
+++		}
+++	}
+++	component.Prompts = prompts
+++	component.DisablePrompts = len(prompts) == 0
+++	return nil
+++}
+++
+++// Match stable component identities and original resource names. An empty
+++// intersection must disable resources explicitly: no resources means unrestricted.
+++func restrictComponentResources(component *ComponentServer, allowed []types.VMCResourceReference, componentID string) error {
+++	if allowed == nil || component.DisableResources || slices.Contains(allowed, types.VMCResourceReference{ComponentID: componentID, Name: "*"}) {
+++		return nil
+++	}
+++	var resources []string
+++	for _, ref := range allowed {
+++		if ref.ComponentID == componentID {
+++			resources = append(resources, ref.Name)
+++		}
+++	}
+++	component.Resources = resources
+++	component.DisableResources = len(resources) == 0
+++	return nil
+++}
++diff --git a/pkg/vmcp/profiles.go b/pkg/vmcp/profiles.go
++index ff97f55..46e9b9c 100644
++--- a/pkg/vmcp/profiles.go
+++++ b/pkg/vmcp/profiles.go
++@@ -88,3 +88,101 @@ func ToolGranted(grant []types.VMCPToolReference, tool types.VMCPToolReference)
++ 	return grant == nil || slices.Contains(grant, tool) ||
++ 		slices.Contains(grant, types.VMCPToolReference{ComponentID: tool.ComponentID, Name: "*"})
++ }
+++
+++// AllowedPrompts returns component-scoped original names. Nil means unrestricted, while an
+++// empty non-nil slice grants no prompts. Instance selections can only narrow grants.
+++// A name of "*" grants all prompts enabled on that component.
+++func AllowedPrompts(u kuser.Info, profiles []types.VMCPProfile, selection map[string]types.VMCPComponentSet) []types.VMCPPromptReference {
+++	var (
+++		prompts []types.VMCPPromptReference
+++		all     bool
+++	)
+++	for _, profile := range MatchingProfiles(u, profiles) {
+++		all = all || profile.Permissions.AllowAllComponents
+++		prompts = append(prompts, types.ComponentPromptReferences(profile.Permissions.AllowedComponents)...)
+++	}
+++	if !all && len(prompts) == 0 {
+++		return []types.VMCPPromptReference{}
+++	}
+++	if selection != nil {
+++		selected := []types.VMCPPromptReference{}
+++		for _, prompt := range types.ComponentPromptReferences(selection) {
+++			if all || PromptGranted(prompts, prompt) {
+++				selected = append(selected, prompt)
+++			} else if prompt.Name == "*" {
+++				// A revoked component wildcard contracts to its remaining grants.
+++				for _, granted := range prompts {
+++					if granted.ComponentID == prompt.ComponentID {
+++						selected = append(selected, granted)
+++					}
+++				}
+++			}
+++		}
+++		prompts = selected
+++	} else if all {
+++		return nil
+++	}
+++	slices.SortFunc(prompts, func(a, b types.VMCPPromptReference) int {
+++		if n := cmp.Compare(a.ComponentID, b.ComponentID); n != 0 {
+++			return n
+++		}
+++		return cmp.Compare(a.Name, b.Name)
+++	})
+++	return slices.Compact(prompts)
+++}
+++
+++// PromptGranted checks an exact name or wildcard within the same component.
+++// A nil grant is unrestricted; an empty grant permits nothing.
+++func PromptGranted(grant []types.VMCPPromptReference, prompt types.VMCPPromptReference) bool {
+++	return grant == nil || slices.Contains(grant, prompt) ||
+++		slices.Contains(grant, types.VMCPPromptReference{ComponentID: prompt.ComponentID, Name: "*"})
+++}
+++
+++// AllowedResources returns component-scoped original names. Nil means unrestricted, while an
+++// empty non-nil slice grants no resources. Instance selections can only narrow grants.
+++// A name of "*" grants all resources enabled on that component.
+++func AllowedResources(u kuser.Info, profiles []types.VMCPProfile, selection map[string]types.VMCPComponentSet) []types.VMCResourceReference {
+++	var (
+++		resources []types.VMCResourceReference
+++		all       bool
+++	)
+++	for _, profile := range MatchingProfiles(u, profiles) {
+++		all = all || profile.Permissions.AllowAllComponents
+++		resources = append(resources, types.ComponentResourceReferences(profile.Permissions.AllowedComponents)...)
+++	}
+++	if !all && len(resources) == 0 {
+++		return []types.VMCResourceReference{}
+++	}
+++	if selection != nil {
+++		selected := []types.VMCResourceReference{}
+++		for _, resource := range types.ComponentResourceReferences(selection) {
+++			if all || ResourceGranted(resources, resource) {
+++				selected = append(selected, resource)
+++			} else if resource.Name == "*" {
+++				// A revoked component wildcard contracts to its remaining grants.
+++				for _, granted := range resources {
+++					if granted.ComponentID == resource.ComponentID {
+++						selected = append(selected, granted)
+++					}
+++				}
+++			}
+++		}
+++		resources = selected
+++	} else if all {
+++		return nil
+++	}
+++	slices.SortFunc(resources, func(a, b types.VMCResourceReference) int {
+++		if n := cmp.Compare(a.ComponentID, b.ComponentID); n != 0 {
+++			return n
+++		}
+++		return cmp.Compare(a.Name, b.Name)
+++	})
+++	return slices.Compact(resources)
+++}
+++
+++// ResourceGranted checks an exact name or wildcard within the same component.
+++// A nil grant is unrestricted; an empty grant permits nothing.
+++func ResourceGranted(grant []types.VMCResourceReference, resource types.VMCResourceReference) bool {
+++	return grant == nil || slices.Contains(grant, resource) ||
+++		slices.Contains(grant, types.VMCResourceReference{ComponentID: resource.ComponentID, Name: "*"})
+++}
+diff --git a/pkg/api/authz/vmcp.go b/pkg/api/authz/vmcp.go
+index 2593afd..e9a072a 100644
+--- a/pkg/api/authz/vmcp.go
++++ b/pkg/api/authz/vmcp.go
+@@ -64,6 +64,40 @@ func ValidateVMCPToolSelection(u kuser.Info, vmcp *v1.VMCP, selection map[string
+ 	return nil
+ }
+ 
++// ValidateMCPPromptSelection rejects explicit selections outside the profile union.
++func ValidateMCPPromptSelection(u kuser.Info, vmcp *v1.VMCP, selection map[string]types.VMCPComponentSet) error {
++	if err := vmcp.Spec.Manifest.ValidateComponents(selection); err != nil {
++		return types.NewErrBadRequest("invalid prompt selection: %v", err)
++	}
++	if vmcp.Spec.UserID != "" && vmcp.Spec.UserID == u.GetUID() {
++		return nil
++	}
++	grant := vmcpaccess.AllowedPrompts(u, vmcp.Spec.Manifest.Profiles, nil)
++	for _, prompt := range types.ComponentPromptReferences(selection) {
++		if vmcp.Spec.UserID != "" || !vmcpaccess.PromptGranted(grant, prompt) {
++			return types.NewErrBadRequest("prompt %q on component %q is not granted by the VMCP profiles", prompt.Name, prompt.ComponentID)
++		}
++	}
++	return nil
++}
++
++// ValidateMCPResourceSelection rejects explicit selections outside the profile union.
++func ValidateMCPResourceSelection(u kuser.Info, vmcp *v1.VMCP, selection map[string]types.VMCPComponentSet) error {
++	if err := vmcp.Spec.Manifest.ValidateComponents(selection); err != nil {
++		return types.NewErrBadRequest("invalid resource selection: %v", err)
++	}
++	if vmcp.Spec.UserID != "" && vmcp.Spec.UserID == u.GetUID() {
++		return nil
++	}
++	grant := vmcpaccess.AllowedResources(u, vmcp.Spec.Manifest.Profiles, nil)
++	for _, resource := range types.ComponentResourceReferences(selection) {
++		if vmcp.Spec.UserID != "" || !vmcpaccess.ResourceGranted(grant, resource) {
++			return types.NewErrBadRequest("resource %q on component %q is not granted by the VMCP profiles", resource.Name, resource.ComponentID)
++		}
++	}
++	return nil
++}
++
+ // UserCanReadVMCP applies the VMCP visibility model. A personal VMCP is only
+ // visible to its owner. A shared VMCP is visible to users matching at least
+ // one profile; catalog access is intentionally irrelevant.
+diff --git a/pkg/mcp/types.go b/pkg/mcp/types.go
+index 4ef331c..8467052 100644
+--- a/pkg/mcp/types.go
++++ b/pkg/mcp/types.go
+@@ -90,11 +90,15 @@ type File struct {
+ type ComponentServer struct {
+ 	MCPServerInstanceID string               `json:"mcpServerInstanceID,omitempty"`
+ 	DisableTools        bool                 `json:"disableTools,omitempty"`
++	DisablePrompts      bool                 `json:"disablePrompts,omitempty"`
++	DisableResources    bool                 `json:"disableResources,omitempty"`
+ 	Name                string               `json:"name"`
+ 	DisplayName         string               `json:"displayName"`
+ 	URL                 string               `json:"url"`
+ 	Tools               []types.ToolOverride `json:"tools"`
+ 	ToolPrefix          string               `json:"toolPrefix"`
++	Prompts             []string             `json:"prompts"`
++	Resources           []string             `json:"resources"`
+ }
+ 
+ // ConnectID identifies the connection while Name identifies its backing server.
+diff --git a/pkg/mcp/vmcp.go b/pkg/mcp/vmcp.go
+index aaf0efc..3d55c1f 100644
+--- a/pkg/mcp/vmcp.go
++++ b/pkg/mcp/vmcp.go
+@@ -179,6 +179,36 @@ func (sm *SessionManager) serverConfigForVMCP(ctx context.Context, vmcp *v1.VMCP
+ 		}
+ 	}
+ 
++	// This needs to be non-nil because nil means that all supported prompts are allowed.
++	allowedPrompts := []types.VMCPPromptReference{}
++	switch vmcp.Spec.UserID {
++	case "":
++		allowedPrompts = vmcpaccess.AllowedPrompts(user, vmcp.Spec.Manifest.Profiles, instance.Spec.Manifest.ComponentSet)
++	case userID:
++		allowedPrompts = types.ComponentPromptReferences(instance.Spec.Manifest.ComponentSet)
++	}
++
++	for i := range components {
++		if err := restrictComponentPrompts(&components[i], allowedPrompts, configuredComponents[i].ID); err != nil {
++			return ServerConfig{}, err
++		}
++	}
++
++	// This needs to be non-nil because nil means that all supported resources are allowed.
++	allowedResources := []types.VMCResourceReference{}
++	switch vmcp.Spec.UserID {
++	case "":
++		allowedResources = vmcpaccess.AllowedResources(user, vmcp.Spec.Manifest.Profiles, instance.Spec.Manifest.ComponentSet)
++	case userID:
++		allowedResources = types.ComponentResourceReferences(instance.Spec.Manifest.ComponentSet)
++	}
++
++	for i := range components {
++		if err := restrictComponentResources(&components[i], allowedResources, configuredComponents[i].ID); err != nil {
++			return ServerConfig{}, err
++		}
++	}
++
+ 	// Always retain the selected connection through the aggregate loopback.
+ 	connectID := instance.Name
+ 	// Match filters against the parent vMCP so every instance inherits them.
+@@ -231,3 +261,37 @@ func restrictComponentTools(component *ComponentServer, allowed []types.VMCPTool
+ 	component.DisableTools = len(tools) == 0
+ 	return nil
+ }
++
++// Match stable component identities and original prompt names. An empty
++// intersection must disable prompts explicitly: no prompts means unrestricted.
++func restrictComponentPrompts(component *ComponentServer, allowed []types.VMCPPromptReference, componentID string) error {
++	if allowed == nil || component.DisablePrompts || slices.Contains(allowed, types.VMCPPromptReference{ComponentID: componentID, Name: "*"}) {
++		return nil
++	}
++	var prompts []string
++	for _, ref := range allowed {
++		if ref.ComponentID == componentID {
++			prompts = append(prompts, ref.Name)
++		}
++	}
++	component.Prompts = prompts
++	component.DisablePrompts = len(prompts) == 0
++	return nil
++}
++
++// Match stable component identities and original resource names. An empty
++// intersection must disable resources explicitly: no resources means unrestricted.
++func restrictComponentResources(component *ComponentServer, allowed []types.VMCResourceReference, componentID string) error {
++	if allowed == nil || component.DisableResources || slices.Contains(allowed, types.VMCResourceReference{ComponentID: componentID, Name: "*"}) {
++		return nil
++	}
++	var resources []string
++	for _, ref := range allowed {
++		if ref.ComponentID == componentID {
++			resources = append(resources, ref.Name)
++		}
++	}
++	component.Resources = resources
++	component.DisableResources = len(resources) == 0
++	return nil
++}
+diff --git a/pkg/vmcp/profiles.go b/pkg/vmcp/profiles.go
+index ff97f55..46e9b9c 100644
+--- a/pkg/vmcp/profiles.go
++++ b/pkg/vmcp/profiles.go
+@@ -88,3 +88,101 @@ func ToolGranted(grant []types.VMCPToolReference, tool types.VMCPToolReference)
+ 	return grant == nil || slices.Contains(grant, tool) ||
+ 		slices.Contains(grant, types.VMCPToolReference{ComponentID: tool.ComponentID, Name: "*"})
+ }
++
++// AllowedPrompts returns component-scoped original names. Nil means unrestricted, while an
++// empty non-nil slice grants no prompts. Instance selections can only narrow grants.
++// A name of "*" grants all prompts enabled on that component.
++func AllowedPrompts(u kuser.Info, profiles []types.VMCPProfile, selection map[string]types.VMCPComponentSet) []types.VMCPPromptReference {
++	var (
++		prompts []types.VMCPPromptReference
++		all     bool
++	)
++	for _, profile := range MatchingProfiles(u, profiles) {
++		all = all || profile.Permissions.AllowAllComponents
++		prompts = append(prompts, types.ComponentPromptReferences(profile.Permissions.AllowedComponents)...)
++	}
++	if !all && len(prompts) == 0 {
++		return []types.VMCPPromptReference{}
++	}
++	if selection != nil {
++		selected := []types.VMCPPromptReference{}
++		for _, prompt := range types.ComponentPromptReferences(selection) {
++			if all || PromptGranted(prompts, prompt) {
++				selected = append(selected, prompt)
++			} else if prompt.Name == "*" {
++				// A revoked component wildcard contracts to its remaining grants.
++				for _, granted := range prompts {
++					if granted.ComponentID == prompt.ComponentID {
++						selected = append(selected, granted)
++					}
++				}
++			}
++		}
++		prompts = selected
++	} else if all {
++		return nil
++	}
++	slices.SortFunc(prompts, func(a, b types.VMCPPromptReference) int {
++		if n := cmp.Compare(a.ComponentID, b.ComponentID); n != 0 {
++			return n
++		}
++		return cmp.Compare(a.Name, b.Name)
++	})
++	return slices.Compact(prompts)
++}
++
++// PromptGranted checks an exact name or wildcard within the same component.
++// A nil grant is unrestricted; an empty grant permits nothing.
++func PromptGranted(grant []types.VMCPPromptReference, prompt types.VMCPPromptReference) bool {
++	return grant == nil || slices.Contains(grant, prompt) ||
++		slices.Contains(grant, types.VMCPPromptReference{ComponentID: prompt.ComponentID, Name: "*"})
++}
++
++// AllowedResources returns component-scoped original names. Nil means unrestricted, while an
++// empty non-nil slice grants no resources. Instance selections can only narrow grants.
++// A name of "*" grants all resources enabled on that component.
++func AllowedResources(u kuser.Info, profiles []types.VMCPProfile, selection map[string]types.VMCPComponentSet) []types.VMCResourceReference {
++	var (
++		resources []types.VMCResourceReference
++		all       bool
++	)
++	for _, profile := range MatchingProfiles(u, profiles) {
++		all = all || profile.Permissions.AllowAllComponents
++		resources = append(resources, types.ComponentResourceReferences(profile.Permissions.AllowedComponents)...)
++	}
++	if !all && len(resources) == 0 {
++		return []types.VMCResourceReference{}
++	}
++	if selection != nil {
++		selected := []types.VMCResourceReference{}
++		for _, resource := range types.ComponentResourceReferences(selection) {
++			if all || ResourceGranted(resources, resource) {
++				selected = append(selected, resource)
++			} else if resource.Name == "*" {
++				// A revoked component wildcard contracts to its remaining grants.
++				for _, granted := range resources {
++					if granted.ComponentID == resource.ComponentID {
++						selected = append(selected, granted)
++					}
++				}
++			}
++		}
++		resources = selected
++	} else if all {
++		return nil
++	}
++	slices.SortFunc(resources, func(a, b types.VMCResourceReference) int {
++		if n := cmp.Compare(a.ComponentID, b.ComponentID); n != 0 {
++			return n
++		}
++		return cmp.Compare(a.Name, b.Name)
++	})
++	return slices.Compact(resources)
++}
++
++// ResourceGranted checks an exact name or wildcard within the same component.
++// A nil grant is unrestricted; an empty grant permits nothing.
++func ResourceGranted(grant []types.VMCResourceReference, resource types.VMCResourceReference) bool {
++	return grant == nil || slices.Contains(grant, resource) ||
++		slices.Contains(grant, types.VMCResourceReference{ComponentID: resource.ComponentID, Name: "*"})
++}

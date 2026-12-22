@@ -1,0 +1,17 @@
+diff --git a/pydantic_ai_slim/pydantic_ai/_ssrf.py b/pydantic_ai_slim/pydantic_ai/_ssrf.py
+index 4032db3..c738d6c 100644
+--- a/pydantic_ai_slim/pydantic_ai/_ssrf.py
++++ b/pydantic_ai_slim/pydantic_ai/_ssrf.py
+@@ -261,6 +261,12 @@ def is_cloud_metadata_ip(ip_str: str) -> bool:
+         ip = ipaddress.ip_address(ip_str)
+     except ValueError:
+         return False
++    # Strip zone identifier from IPv6 addresses to prevent blocklist bypass.
++    # IPv6Address equality and hashing include the zone identifier, so an address
++    # like 'fd00:ec2::254%eth0' would not match 'fd00:ec2::254' in the blocklist,
++    # even though the network stack ignores the zone on non-link-local destinations.
++    if isinstance(ip, ipaddress.IPv6Address):
++        ip = ipaddress.IPv6Address(int(ip))
+     if isinstance(ip, ipaddress.IPv4Address):
+         return ip in _CLOUD_METADATA_IPV4
+     if ip in _CLOUD_METADATA_IPV6:

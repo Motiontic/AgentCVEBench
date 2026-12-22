@@ -1,0 +1,102 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..ea1955a
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,48 @@
++diff --git a/src/connectors/sqlite/index.ts b/src/connectors/sqlite/index.ts
++index 5b5ffd4..d0ef6c7 100644
++--- a/src/connectors/sqlite/index.ts
+++++ b/src/connectors/sqlite/index.ts
++@@ -497,7 +497,7 @@ export class SQLiteConnector implements Connector {
++     return stripped.startsWith('select') ||
++            stripped.startsWith('with') ||
++            stripped.startsWith('explain') ||
++-           stripped.startsWith('analyze') ||
+++           stripped.startsWith('analyze') || stripped.startsWith('analyse') ||
++            (stripped.startsWith('pragma') &&
++             (stripped.includes('table_info') ||
++              stripped.includes('index_info') ||
++diff --git a/src/tools/explain-sql.ts b/src/tools/explain-sql.ts
++index 49d2989..2541345 100644
++--- a/src/tools/explain-sql.ts
+++++ b/src/tools/explain-sql.ts
++@@ -50,7 +50,7 @@ function validateExplainInput(sql: string, connectorType: ConnectorType): string
++   if (firstWord === "explain") {
++     return "explain_sql input must not itself start with EXPLAIN";
++   }
++-  if (firstWord === "analyze") {
+++  if (firstWord === "analyze" || firstWord === "analyse") {
++     return "explain_sql does not support ANALYZE (it must never execute the statement)";
++   }
++ 
++@@ -62,7 +62,7 @@ function validateExplainInput(sql: string, connectorType: ConnectorType): string
++   // token when it's glued to parens/commas).
++   const cleaned = stripCommentsAndStrings(statements[0], connectorType).trim();
++   const leadingOptions = cleaned.match(/^\(([\s\S]*?)\)/)?.[1];
++-  if (leadingOptions && /\banalyze\b/i.test(leadingOptions)) {
+++  if (leadingOptions && /\b(?:analyze|analyse)\b/i.test(leadingOptions)) {
++     return "explain_sql does not support ANALYZE (it must never execute the statement)";
++   }
++ 
++diff --git a/src/utils/allowed-keywords.ts b/src/utils/allowed-keywords.ts
++index 05d887c..c83904f 100644
++--- a/src/utils/allowed-keywords.ts
+++++ b/src/utils/allowed-keywords.ts
++@@ -258,7 +258,7 @@ const sqlitePragmaParenPattern = /^pragma\s+(?:[a-z0-9_]+\.)?([a-z0-9_]+)\s*\(/;
++ 
++ /** Matches EXPLAIN ANALYZE (or parenthesized form), excluding disabled forms (false/off/0) */
++ const explainAnalyzePattern =
++-  /^explain\s+(?:\([^)]*\banalyze\b(?!\s*(?:=\s*)?(?:false|off|0)\b)[^)]*\)|\banalyze\b(?!\s*(?:=\s*)?(?:false|off|0)\b)(?:\s+verbose\b)?)/i;
+++  /^explain\s+(?:\([^)]*\b(?:analyze|analyse)\b(?!\s*(?:=\s*)?(?:false|off|0)\b)[^)]*\)|\b(?:analyze|analyse)\b(?!\s*(?:=\s*)?(?:false|off|0)\b)(?:\s+verbose\b)?)/i;
++ 
++ /**
++  * Check if a SQL query is read-only.
+diff --git a/src/connectors/sqlite/index.ts b/src/connectors/sqlite/index.ts
+index 5b5ffd4..d0ef6c7 100644
+--- a/src/connectors/sqlite/index.ts
++++ b/src/connectors/sqlite/index.ts
+@@ -497,7 +497,7 @@ export class SQLiteConnector implements Connector {
+     return stripped.startsWith('select') ||
+            stripped.startsWith('with') ||
+            stripped.startsWith('explain') ||
+-           stripped.startsWith('analyze') ||
++           stripped.startsWith('analyze') || stripped.startsWith('analyse') ||
+            (stripped.startsWith('pragma') &&
+             (stripped.includes('table_info') ||
+              stripped.includes('index_info') ||
+diff --git a/src/tools/explain-sql.ts b/src/tools/explain-sql.ts
+index 49d2989..2541345 100644
+--- a/src/tools/explain-sql.ts
++++ b/src/tools/explain-sql.ts
+@@ -50,7 +50,7 @@ function validateExplainInput(sql: string, connectorType: ConnectorType): string
+   if (firstWord === "explain") {
+     return "explain_sql input must not itself start with EXPLAIN";
+   }
+-  if (firstWord === "analyze") {
++  if (firstWord === "analyze" || firstWord === "analyse") {
+     return "explain_sql does not support ANALYZE (it must never execute the statement)";
+   }
+ 
+@@ -62,7 +62,7 @@ function validateExplainInput(sql: string, connectorType: ConnectorType): string
+   // token when it's glued to parens/commas).
+   const cleaned = stripCommentsAndStrings(statements[0], connectorType).trim();
+   const leadingOptions = cleaned.match(/^\(([\s\S]*?)\)/)?.[1];
+-  if (leadingOptions && /\banalyze\b/i.test(leadingOptions)) {
++  if (leadingOptions && /\b(?:analyze|analyse)\b/i.test(leadingOptions)) {
+     return "explain_sql does not support ANALYZE (it must never execute the statement)";
+   }
+ 
+diff --git a/src/utils/allowed-keywords.ts b/src/utils/allowed-keywords.ts
+index 05d887c..c83904f 100644
+--- a/src/utils/allowed-keywords.ts
++++ b/src/utils/allowed-keywords.ts
+@@ -258,7 +258,7 @@ const sqlitePragmaParenPattern = /^pragma\s+(?:[a-z0-9_]+\.)?([a-z0-9_]+)\s*\(/;
+ 
+ /** Matches EXPLAIN ANALYZE (or parenthesized form), excluding disabled forms (false/off/0) */
+ const explainAnalyzePattern =
+-  /^explain\s+(?:\([^)]*\banalyze\b(?!\s*(?:=\s*)?(?:false|off|0)\b)[^)]*\)|\banalyze\b(?!\s*(?:=\s*)?(?:false|off|0)\b)(?:\s+verbose\b)?)/i;
++  /^explain\s+(?:\([^)]*\b(?:analyze|analyse)\b(?!\s*(?:=\s*)?(?:false|off|0)\b)[^)]*\)|\b(?:analyze|analyse)\b(?!\s*(?:=\s*)?(?:false|off|0)\b)(?:\s+verbose\b)?)/i;
+ 
+ /**
+  * Check if a SQL query is read-only.

@@ -1,0 +1,32 @@
+diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
+index fcbfcee..d805329 100644
+--- a/internal/tools/custom_tool.go
++++ b/internal/tools/custom_tool.go
+@@ -99,11 +99,27 @@ func (e *CustomToolExecutor) CreateTool(def definitions.ToolDefinition) Tool {
+ 		description = fmt.Sprintf("Custom %s tool", def.Type)
+ 	}
+ 
++	// Add annotations to indicate write capabilities
++	boolTrue := true
++	boolFalse := false
++	var annotations *mcp.ToolAnnotations
++	if e.dbClient != nil && e.dbClient.AllowWrites() {
++		annotations = &mcp.ToolAnnotations{
++			ReadOnlyHint:    &boolFalse,
++			DestructiveHint: &boolTrue,
++		}
++	} else {
++		annotations = &mcp.ToolAnnotations{
++			ReadOnlyHint: &boolTrue,
++		}
++	}
++
+ 	return Tool{
+ 		Definition: mcp.Tool{
+ 			Name:        def.Name,
+ 			Description: description,
+ 			InputSchema: inputSchema,
++			Annotations: annotations,
+ 		},
+ 		Handler: e.createHandler(def),
+ 	}

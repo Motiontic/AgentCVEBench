@@ -1,0 +1,44 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..04dea24
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,19 @@
++diff --git a/src/server/result_manager.ts b/src/server/result_manager.ts
++index 3abc2ab..d945653 100644
++--- a/src/server/result_manager.ts
+++++ b/src/server/result_manager.ts
++@@ -43,7 +43,13 @@ function lockKey(context: ServerCallContext, taskId: string): string {
++  */
++ async function serializeByScope<T>(key: string, fn: () => Promise<T>): Promise<T> {
++   const prev = taskWriteLocks.get(key) ?? Promise.resolve();
++-  const next = prev.then(fn, fn);
+++  // Always run fn after prev settles, regardless of whether prev resolved or
+++  // rejected. This prevents the queue from deadlocking on a failed operation.
+++  // We must NOT pass the error/reason to fn, as fn should run independently.
+++  const next = prev.then(
+++    () => fn(),
+++    () => fn()
+++  );
++   taskWriteLocks.set(key, next);
++   const evict = (): void => {
++     if (taskWriteLocks.get(key) === next) {
+diff --git a/src/server/result_manager.ts b/src/server/result_manager.ts
+index 3abc2ab..d945653 100644
+--- a/src/server/result_manager.ts
++++ b/src/server/result_manager.ts
+@@ -43,7 +43,13 @@ function lockKey(context: ServerCallContext, taskId: string): string {
+  */
+ async function serializeByScope<T>(key: string, fn: () => Promise<T>): Promise<T> {
+   const prev = taskWriteLocks.get(key) ?? Promise.resolve();
+-  const next = prev.then(fn, fn);
++  // Always run fn after prev settles, regardless of whether prev resolved or
++  // rejected. This prevents the queue from deadlocking on a failed operation.
++  // We must NOT pass the error/reason to fn, as fn should run independently.
++  const next = prev.then(
++    () => fn(),
++    () => fn()
++  );
+   taskWriteLocks.set(key, next);
+   const evict = (): void => {
+     if (taskWriteLocks.get(key) === next) {

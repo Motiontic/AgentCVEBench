@@ -1,0 +1,158 @@
+diff --git a/dist/src/filesystem.d.ts.map b/dist/src/filesystem.d.ts.map
+index 7d3bdb8..eeddd32 100644
+--- a/dist/src/filesystem.d.ts.map
++++ b/dist/src/filesystem.d.ts.map
+@@ -1 +1 @@
+-{"version":3,"file":"filesystem.d.ts","sourceRoot":"","sources":["../../src/filesystem.ts"],"names":[],"mappings":"AAKA,OAAO,EAAE,kBAAkB,EAAE,MAAM,kBAAkB,CAAC;AACtD,OAAO,EAAE,UAAU,EAAE,MAAM,iBAAiB,CAAC;AAE7C,OAAO,KAAK,EAAE,UAAU,EAAE,gBAAgB,EAAE,eAAe,EAAE,gBAAgB,EAAE,YAAY,EAAE,cAAc,EAAE,cAAc,EAAE,UAAU,EAAE,eAAe,EAAE,eAAe,EAAE,uBAAuB,EAAE,QAAQ,EAAE,mBAAmB,EAAE,mBAAmB,EAAE,eAAe,EAAE,eAAe,EAAE,UAAU,EAAE,WAAW,EAAE,mBAAmB,EAAE,MAAM,YAAY,CAAC;AAE3V;;;;;;;;GAQG;AACH,wBAAgB,kBAAkB,CAAC,KAAK,EAAE,OAAO,EAAE,IAAI,EAAE,MAAM,GAAG,KAAK,CAiBtE;AAoBD,qBAAa,iBAAiB;IAK1B,OAAO,CAAC,SAAS;IAJnB,OAAO,CAAC,kBAAkB,CAAqB;IAC/C,OAAO,CAAC,UAAU,CAAa;IAE/B,YACU,SAAS,EAAE,MAAM,EACzB,UAAU,CAAC,EAAE,UAAU,EACvB,kBAAkB,CAAC,EAAE,kBAAkB,EAWxC;IAED;;;;OAIG;IACH,OAAO,CAAC,aAAa;IAsBrB,OAAO,CAAC,WAAW;IAkDb,QAAQ,CAAC,IAAI,EAAE,MAAM,GAAG,OAAO,CAAC,UAAU,CAAC,CA+BhD;IAEK,SAAS,CAAC,MAAM,EAAE,eAAe,GAAG,OAAO,CAAC,IAAI,CAAC,CA0EtD;IAEK,SAAS,CAAC,MAAM,EAAE,eAAe,GAAG,OAAO,CAAC,eAAe,CAAC,CA4FjE;IAEK,aAAa,CAAC,IAAI,GAAE,MAAW,GAAG,OAAO,CAAC,gBAAgB,CAAC,CA4DhE;IAEK,MAAM,CAAC,IAAI,EAAE,MAAM,GAAG,OAAO,CAAC,OAAO,CAAC,CAc3C;IAEK,WAAW,CAAC,IAAI,EAAE,MAAM,GAAG,OAAO,CAAC,OAAO,CAAC,CAchD;IAEK,UAAU,CAAC,MAAM,EAAE,gBAAgB,GAAG,OAAO,CAAC,YAAY,CAAC,CAyGhE;IAEK,QAAQ,CAAC,MAAM,EAAE,cAAc,GAAG,OAAO,CAAC,UAAU,CAAC,CA4H1D;IAEK,QAAQ,CAAC,MAAM,EAAE,cAAc,GAAG,OAAO,CAAC,UAAU,CAAC,CA+H1D;IAEK,iBAAiB,CAAC,MAAM,EAAE,eAAe,GAAG,OAAO,CAAC,eAAe,CAAC,CA+CzE;IAEK,iBAAiB,CAAC,MAAM,EAAE,uBAAuB,GAAG,OAAO,CAAC,IAAI,CAAC,CAoCtE;IAEK,YAAY,CAAC,KAAK,EAAE,MAAM,EAAE,GAAG,OAAO,CAAC,QAAQ,EAAE,CAAC,CA0CvD;IAEK,UAAU,CAAC,MAAM,EAAE,mBAAmB,GAAG,OAAO,CAAC,mBAAmB,CAAC,CAqG1E;IAED,YAAY,IAAI,MAAM,CAErB;IAED;;;;;;;;;;;;;;OAcG;IACG,mBAAmB,CAAC,YAAY,EAAE,MAAM,GAAG,OAAO,CAAC,MAAM,EAAE,CAAC,CA+CjE;IAEK,cAAc,CAAC,IAAI,EAAE,MAAM,GAAG,OAAO,CAAC,WAAW,EAAE,CAAC,CA+EzD;IAEK,aAAa,CAAC,MAAM,EAAE,mBAAmB,GAAG,OAAO,CAAC,MAAM,CAAC,CAehE;IAEK,aAAa,CAAC,WAAW,GAAE,MAAU,GAAG,OAAO,CAAC,UAAU,CAAC,CAuDhE;IAEK,WAAW,IAAI,OAAO,CAAC,KAAK,CAAC;QAAE,GAAG,EAAE,MAAM,CAAC;QAAC,KAAK,EAAE,MAAM,CAAA;KAAE,CAAC,CAAC,CAiDlE;CACF"}
+\ No newline at end of file
++{"version":3,"file":"filesystem.d.ts","sourceRoot":"","sources":["../../src/filesystem.ts"],"names":[],"mappings":"AAKA,OAAO,EAAE,kBAAkB,EAAE,MAAM,kBAAkB,CAAC;AACtD,OAAO,EAAE,UAAU,EAAE,MAAM,iBAAiB,CAAC;AAE7C,OAAO,KAAK,EAAE,UAAU,EAAE,gBAAgB,EAAE,eAAe,EAAE,gBAAgB,EAAE,YAAY,EAAE,cAAc,EAAE,cAAc,EAAE,UAAU,EAAE,eAAe,EAAE,eAAe,EAAE,uBAAuB,EAAE,QAAQ,EAAE,mBAAmB,EAAE,mBAAmB,EAAE,eAAe,EAAE,eAAe,EAAE,UAAU,EAAE,WAAW,EAAE,mBAAmB,EAAE,MAAM,YAAY,CAAC;AAE3V;;;;;;;;GAQG;AACH,wBAAgB,kBAAkB,CAAC,KAAK,EAAE,OAAO,EAAE,IAAI,EAAE,MAAM,GAAG,KAAK,CAiBtE;AAoBD,qBAAa,iBAAiB;IAK1B,OAAO,CAAC,SAAS;IAJnB,OAAO,CAAC,kBAAkB,CAAqB;IAC/C,OAAO,CAAC,UAAU,CAAa;IAE/B,YACU,SAAS,EAAE,MAAM,EACzB,UAAU,CAAC,EAAE,UAAU,EACvB,kBAAkB,CAAC,EAAE,kBAAkB,EAWxC;IAED;;;;OAIG;IACH,OAAO,CAAC,aAAa;IAsBrB,OAAO,CAAC,WAAW;IAmGb,QAAQ,CAAC,IAAI,EAAE,MAAM,GAAG,OAAO,CAAC,UAAU,CAAC,CA+BhD;IAEK,SAAS,CAAC,MAAM,EAAE,eAAe,GAAG,OAAO,CAAC,IAAI,CAAC,CA0EtD;IAEK,SAAS,CAAC,MAAM,EAAE,eAAe,GAAG,OAAO,CAAC,eAAe,CAAC,CA4FjE;IAEK,aAAa,CAAC,IAAI,GAAE,MAAW,GAAG,OAAO,CAAC,gBAAgB,CAAC,CA4DhE;IAEK,MAAM,CAAC,IAAI,EAAE,MAAM,GAAG,OAAO,CAAC,OAAO,CAAC,CAc3C;IAEK,WAAW,CAAC,IAAI,EAAE,MAAM,GAAG,OAAO,CAAC,OAAO,CAAC,CAchD;IAEK,UAAU,CAAC,MAAM,EAAE,gBAAgB,GAAG,OAAO,CAAC,YAAY,CAAC,CAyGhE;IAEK,QAAQ,CAAC,MAAM,EAAE,cAAc,GAAG,OAAO,CAAC,UAAU,CAAC,CA4H1D;IAEK,QAAQ,CAAC,MAAM,EAAE,cAAc,GAAG,OAAO,CAAC,UAAU,CAAC,CA+H1D;IAEK,iBAAiB,CAAC,MAAM,EAAE,eAAe,GAAG,OAAO,CAAC,eAAe,CAAC,CA+CzE;IAEK,iBAAiB,CAAC,MAAM,EAAE,uBAAuB,GAAG,OAAO,CAAC,IAAI,CAAC,CAoCtE;IAEK,YAAY,CAAC,KAAK,EAAE,MAAM,EAAE,GAAG,OAAO,CAAC,QAAQ,EAAE,CAAC,CA0CvD;IAEK,UAAU,CAAC,MAAM,EAAE,mBAAmB,GAAG,OAAO,CAAC,mBAAmB,CAAC,CAqG1E;IAED,YAAY,IAAI,MAAM,CAErB;IAED;;;;;;;;;;;;;;OAcG;IACG,mBAAmB,CAAC,YAAY,EAAE,MAAM,GAAG,OAAO,CAAC,MAAM,EAAE,CAAC,CA+CjE;IAEK,cAAc,CAAC,IAAI,EAAE,MAAM,GAAG,OAAO,CAAC,WAAW,EAAE,CAAC,CA+EzD;IAEK,aAAa,CAAC,MAAM,EAAE,mBAAmB,GAAG,OAAO,CAAC,MAAM,CAAC,CAehE;IAEK,aAAa,CAAC,WAAW,GAAE,MAAU,GAAG,OAAO,CAAC,UAAU,CAAC,CAuDhE;IAEK,WAAW,IAAI,OAAO,CAAC,KAAK,CAAC;QAAE,GAAG,EAAE,MAAM,CAAC;QAAC,KAAK,EAAE,MAAM,CAAA;KAAE,CAAC,CAAC,CAiDlE;CACF"}
+\ No newline at end of file
+diff --git a/dist/src/filesystem.js b/dist/src/filesystem.js
+index 67ddb60..bca00ab 100644
+--- a/dist/src/filesystem.js
++++ b/dist/src/filesystem.js
+@@ -1,7 +1,7 @@
+ import { join, resolve, relative, dirname } from 'path';
+ import { homedir } from 'os';
+ import { readdir, stat, readFile, writeFile, unlink, mkdir, access, rename, copyFile } from 'node:fs/promises';
+-import { constants, realpathSync } from 'node:fs';
++import { constants, realpathSync, lstatSync } from 'node:fs';
+ import trash from 'trash';
+ import { FrontmatterHandler } from './frontmatter.js';
+ import { PathFilter } from './pathfilter.js';
+@@ -125,8 +125,60 @@ export class FileSystemService {
+                         }
+                     }
+                     catch (parentErr) {
+-                        // Parent doesn't exist either (will be created by mkdir). Lexical check above is sufficient.
+-                        if (parentErr instanceof Error && parentErr.message.includes('outside vault')) {
++                        // Parent doesn't exist either (e.g., path has multiple missing directories like
++                        // vault/symlink_to_outside/missing1/missing2/file.md where symlink points outside).
++                        // Check each path component up to the first existing ancestor to ensure no symlink
++                        // in the path escapes the vault boundary.
++                        if (parentErr instanceof Error && 'code' in parentErr && parentErr.code === 'ENOENT') {
++                            const pathParts = normalizedPath.split('/').filter(Boolean);
++                            let currentPath = this.vaultPath;
++                            for (const part of pathParts) {
++                                currentPath = join(currentPath, part);
++                                // Check if this is a symlink (dangling or not)
++                                let isSymlink = false;
++                                try {
++                                    const lstat = lstatSync(currentPath);
++                                    isSymlink = lstat.isSymbolicLink();
++                                }
++                                catch {
++                                    // Not a symlink (might not exist)
++                                }
++                                try {
++                                    const realPath = realpathSync(currentPath);
++                                    const realRelative = relative(this.vaultPath, realPath);
++                                    if (realRelative.startsWith('..')) {
++                                        throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++                                    }
++                                }
++                                catch (componentErr) {
++                                    if (isSymlink && componentErr.code === 'ENOENT') {
++                                        // This is a dangling symlink - reject it
++                                        throw new Error(`Dangling symlink detected: ${relativePath}. Symbolic links must point to an existing file or directory.`);
++                                    }
++                                    else if (componentErr.code === 'ENOENT') {
++                                        // This component doesn't exist (not a symlink). Check its parent to see if there's a
++                                        // symlink that would escape the vault boundary.
++                                        const parentOfComponent = dirname(currentPath);
++                                        try {
++                                            const parentReal = realpathSync(parentOfComponent);
++                                            const parentRelative = relative(this.vaultPath, parentReal);
++                                            if (parentRelative.startsWith('..')) {
++                                                throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++                                            }
++                                            // Found valid parent, stop checking - further missing components are fine
++                                            break;
++                                        }
++                                        catch {
++                                            // Continue checking further back in the path
++                                        }
++                                    }
++                                    else {
++                                        throw componentErr;
++                                    }
++                                }
++                            }
++                        }
++                        else if (parentErr instanceof Error && parentErr.message.includes('outside vault')) {
+                             throw parentErr;
+                         }
+                     }
+diff --git a/src/filesystem.ts b/src/filesystem.ts
+index dd6044d..e787f7a 100644
+--- a/src/filesystem.ts
++++ b/src/filesystem.ts
+@@ -1,7 +1,7 @@
+ import { join, resolve, relative, dirname } from 'path';
+ import { homedir } from 'os';
+ import { readdir, stat, readFile, writeFile, unlink, mkdir, access, rename, copyFile } from 'node:fs/promises';
+-import { constants, realpathSync } from 'node:fs';
++import { constants, realpathSync, lstatSync } from 'node:fs';
+ import trash from 'trash';
+ import { FrontmatterHandler } from './frontmatter.js';
+ import { PathFilter } from './pathfilter.js';
+@@ -131,8 +131,57 @@ export class FileSystemService {
+               throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
+             }
+           } catch (parentErr: unknown) {
+-            // Parent doesn't exist either (will be created by mkdir). Lexical check above is sufficient.
+-            if (parentErr instanceof Error && parentErr.message.includes('outside vault')) {
++            // Parent doesn't exist either (e.g., path has multiple missing directories like
++            // vault/symlink_to_outside/missing1/missing2/file.md where symlink points outside).
++            // Check each path component up to the first existing ancestor to ensure no symlink
++            // in the path escapes the vault boundary.
++            if (parentErr instanceof Error && 'code' in parentErr && (parentErr as NodeJS.ErrnoException).code === 'ENOENT') {
++              const pathParts = normalizedPath.split('/').filter(Boolean);
++              let currentPath = this.vaultPath;
++              
++              for (const part of pathParts) {
++                currentPath = join(currentPath, part);
++                
++                // Check if this is a symlink (dangling or not)
++                let isSymlink = false;
++                try {
++                  const lstat = lstatSync(currentPath);
++                  isSymlink = lstat.isSymbolicLink();
++                } catch {
++                  // Not a symlink (might not exist)
++                }
++                
++                try {
++                  const realPath = realpathSync(currentPath);
++                  const realRelative = relative(this.vaultPath, realPath);
++                  if (realRelative.startsWith('..')) {
++                    throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++                  }
++                } catch (componentErr: unknown) {
++                  if (isSymlink && (componentErr as NodeJS.ErrnoException).code === 'ENOENT') {
++                    // This is a dangling symlink - reject it
++                    throw new Error(`Dangling symlink detected: ${relativePath}. Symbolic links must point to an existing file or directory.`);
++                  } else if ((componentErr as NodeJS.ErrnoException).code === 'ENOENT') {
++                    // This component doesn't exist (not a symlink). Check its parent to see if there's a
++                    // symlink that would escape the vault boundary.
++                    const parentOfComponent = dirname(currentPath);
++                    try {
++                      const parentReal = realpathSync(parentOfComponent);
++                      const parentRelative = relative(this.vaultPath, parentReal);
++                      if (parentRelative.startsWith('..')) {
++                        throw new Error(`Symlink target is outside vault: ${relativePath}. Symbolic links must resolve to a path within the vault directory.`);
++                      }
++                      // Found valid parent, stop checking - further missing components are fine
++                      break;
++                    } catch {
++                      // Continue checking further back in the path
++                    }
++                  } else {
++                    throw componentErr;
++                  }
++                }
++              }
++            } else if (parentErr instanceof Error && parentErr.message.includes('outside vault')) {
+               throw parentErr;
+             }
+           }

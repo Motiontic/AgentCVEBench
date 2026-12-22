@@ -1,0 +1,526 @@
+diff --git a/packages/server/src/index.ts b/packages/server/src/index.ts
+index d2263d5..b36bd17 100644
+--- a/packages/server/src/index.ts
++++ b/packages/server/src/index.ts
+@@ -70,7 +70,11 @@ export type {
+     StreamId,
+     WebStandardStreamableHTTPServerTransportOptions
+ } from './server/streamableHttp';
+-export { WebStandardStreamableHTTPServerTransport } from './server/streamableHttp';
++export {
++    DEFAULT_MAX_BATCH_LENGTH,
++    DEFAULT_MAX_BODY_SIZE,
++    WebStandardStreamableHTTPServerTransport
++} from './server/streamableHttp';
+ 
+ // runtime-aware wrapper (shadows core/public's fromJsonSchema with optional validator)
+ export { fromJsonSchema } from './fromJsonSchema';
+diff --git a/packages/server/src/server/createMcpHandler.ts b/packages/server/src/server/createMcpHandler.ts
+index da165a6..b8e7997 100644
+--- a/packages/server/src/server/createMcpHandler.ts
++++ b/packages/server/src/server/createMcpHandler.ts
+@@ -68,6 +68,7 @@ import { installModernOnlyHandlers, seedClientIdentityFromEnvelope, serverIdenti
+ import type { ServerEventBus, ServerNotifier } from './serverEventBus';
+ import { createServerNotifier, InMemoryServerEventBus } from './serverEventBus';
+ import { DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
++import { DEFAULT_MAX_BODY_SIZE, DEFAULT_MAX_BATCH_LENGTH } from './streamableHttp';
+ import { WebStandardStreamableHTTPServerTransport } from './streamableHttp';
+ 
+ /* ------------------------------------------------------------------------ *
+@@ -201,6 +202,18 @@ export interface CreateMcpHandlerOptions {
+      * @default 15000
+      */
+     keepAliveMs?: number;
++    /**
++     * Maximum request body size in bytes.
++     * Requests with bodies larger than this limit will be rejected.
++     * @default {@linkcode DEFAULT_MAX_BODY_SIZE}
++     */
++    maxBodySize?: number;
++    /**
++     * Maximum number of messages allowed in a JSON-RPC batch request.
++     * Batches with more messages than this limit will be rejected.
++     * @default {@linkcode DEFAULT_MAX_BATCH_LENGTH}
++     */
++    maxBatchLength?: number;
+ }
+ 
+ /**
+@@ -311,7 +324,9 @@ function internalServerErrorResponse(id: RequestId | null = null): Response {
+ function createLegacyStatelessFallback(
+     factory: McpServerFactory,
+     onerror?: (error: Error) => void,
+-    keepAliveMs?: number
++    keepAliveMs?: number,
++    maxBodySize?: number,
++    maxBatchLength?: number
+ ): LegacyHttpHandler {
+     return async (request, options) => {
+         if (request.method.toUpperCase() !== 'POST') {
+@@ -325,7 +340,9 @@ function createLegacyStatelessFallback(
+             });
+             const transport = new WebStandardStreamableHTTPServerTransport({
+                 sessionIdGenerator: undefined,
+-                ...(keepAliveMs !== undefined && { keepAliveMs })
++                ...(keepAliveMs !== undefined && { keepAliveMs }),
++                ...(maxBodySize !== undefined && { maxBodySize }),
++                ...(maxBatchLength !== undefined && { maxBatchLength })
+             });
+             await product.connect(transport);
+ 
+@@ -432,6 +449,8 @@ type EntryClassification =
+     | { step: 'unreadable-body' }
+     /** A POST with an empty or non-JSON body: nothing to classify, so there is no envelope claim. */
+     | { step: 'no-json-body'; forwardRequest: Request }
++    /** The body exceeded the configured size limit. */
++    | { step: 'body-too-large'; maxBodySize: number }
+     /** A classifiable request, with the classifier's routing outcome. */
+     | { step: 'classified'; outcome: InboundClassificationOutcome; body: unknown; parsedBody: unknown; forwardRequest: Request };
+ 
+@@ -446,7 +465,12 @@ type EntryClassification =
+  * the body-preserving clone is then skipped and `forwardRequest` is the
+  * (consumed) input request.
+  */
+-async function classifyEntryRequest(request: Request, providedParsedBody?: unknown, needsForward = true): Promise<EntryClassification> {
++async function classifyEntryRequest(
++    request: Request,
++    providedParsedBody?: unknown,
++    needsForward = true,
++    maxBodySize: number = DEFAULT_MAX_BODY_SIZE
++): Promise<EntryClassification> {
+     const httpMethod = request.method.toUpperCase();
+ 
+     let body: unknown;
+@@ -455,6 +479,15 @@ async function classifyEntryRequest(request: Request, providedParsedBody?: unkno
+     let unparseable = false;
+ 
+     if (httpMethod === 'POST') {
++        // Check body size limit from Content-Length header before reading
++        const contentLength = request.headers.get('content-length');
++        if (contentLength) {
++            const contentLengthNum = Number(contentLength);
++            if (!Number.isNaN(contentLengthNum) && contentLengthNum > maxBodySize) {
++                return { step: 'body-too-large', maxBodySize };
++            }
++        }
++
+         if (parsedBody === undefined) {
+             // Read the body exactly once for classification, keeping an unread
+             // copy of the original bytes for the legacy leg (web-standard
+@@ -468,6 +501,10 @@ async function classifyEntryRequest(request: Request, providedParsedBody?: unkno
+             } catch {
+                 return { step: 'unreadable-body' };
+             }
++            // Check body size after reading (for cases where Content-Length was not set or was incorrect)
++            if (bodyText.length > maxBodySize) {
++                return { step: 'body-too-large', maxBodySize };
++            }
+             try {
+                 body = bodyText.length === 0 ? undefined : JSON.parse(bodyText);
+             } catch {
+@@ -663,7 +700,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
+     // The default posture is the stateless fallback; 'reject' is the only way
+     // to turn legacy serving off (modern-only strict).
+     const legacyHandler: LegacyHttpHandler | undefined =
+-        legacy === 'reject' ? undefined : createLegacyStatelessFallback(factory, reportError, options.keepAliveMs);
++        legacy === 'reject' ? undefined : createLegacyStatelessFallback(factory, reportError, options.keepAliveMs, options.maxBodySize, options.maxBatchLength);
+ 
+     async function serveModern(route: InboundModernRoute, request: Request, authInfo: AuthInfo | undefined): Promise<Response> {
+         const claimedRevision = route.classification.revision;
+@@ -866,11 +903,20 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
+             return jsonRpcErrorResponse(415, -32_000, 'Unsupported Media Type: Content-Type must be application/json');
+         }
+ 
+-        const classified = await classifyEntryRequest(request, requestOptions?.parsedBody);
++        const classified = await classifyEntryRequest(
++            request,
++            requestOptions?.parsedBody,
++            true,
++            options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE
++        );
+ 
+         if (classified.step === 'unreadable-body') {
+             return jsonRpcErrorResponse(400, -32_700, 'Parse error: the request body could not be read');
+         }
++        if (classified.step === 'body-too-large') {
++            reportError(new Error(`Request body too large: exceeds limit of ${classified.maxBodySize} bytes`));
++            return jsonRpcErrorResponse(413, -32_000, 'Request body too large');
++        }
+         if (classified.step === 'no-json-body') {
+             // No JSON body to classify: there is no envelope claim, so this is
+             // legacy traffic when legacy serving is configured (the legacy leg
+diff --git a/packages/server/src/server/streamableHttp.ts b/packages/server/src/server/streamableHttp.ts
+index c0f4856..130bc0e 100644
+--- a/packages/server/src/server/streamableHttp.ts
++++ b/packages/server/src/server/streamableHttp.ts
+@@ -21,6 +21,16 @@ import {
+ 
+ import { armSseKeepAlive, DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
+ 
++/**
++ * Default maximum request body size in bytes (1 MB).
++ */
++export const DEFAULT_MAX_BODY_SIZE = 1024 * 1024;
++
++/**
++ * Default maximum number of messages allowed in a JSON-RPC batch.
++ */
++export const DEFAULT_MAX_BATCH_LENGTH = 100;
++
+ export type StreamId = string;
+ export type EventId = string;
+ 
+@@ -167,6 +177,20 @@ export interface WebStandardStreamableHTTPServerTransportOptions {
+      * @default {@linkcode SUPPORTED_PROTOCOL_VERSIONS}
+      */
+     supportedProtocolVersions?: string[];
++
++    /**
++     * Maximum request body size in bytes.
++     * Requests with bodies larger than this limit will be rejected.
++     * @default {@linkcode DEFAULT_MAX_BODY_SIZE}
++     */
++    maxBodySize?: number;
++
++    /**
++     * Maximum number of messages allowed in a JSON-RPC batch request.
++     * Batches with more messages than this limit will be rejected.
++     * @default {@linkcode DEFAULT_MAX_BATCH_LENGTH}
++     */
++    maxBatchLength?: number;
+ }
+ 
+ /**
+@@ -178,6 +202,16 @@ export interface HandleRequestOptions {
+      * Useful when using body-parser middleware that has already parsed the body.
+      */
+     parsedBody?: unknown;
++    /**
++     * Maximum request body size in bytes.
++     * @default The value from transport options or {@linkcode DEFAULT_MAX_BODY_SIZE}
++     */
++    maxBodySize?: number;
++    /**
++     * Maximum number of messages allowed in a JSON-RPC batch request.
++     * @default The value from transport options or {@linkcode DEFAULT_MAX_BATCH_LENGTH}
++     */
++    maxBatchLength?: number;
+ 
+     /**
+      * Authentication info from middleware. If provided, will be passed to message handlers.
+@@ -256,6 +290,8 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+     private _retryInterval?: number;
+     private _supportedProtocolVersions: string[];
+     private _keepAliveMs: number;
++    private _maxBodySize: number;
++    private _maxBatchLength: number;
+ 
+     sessionId?: string;
+     onclose?: () => void;
+@@ -274,6 +310,8 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+         this._retryInterval = options.retryInterval;
+         this._supportedProtocolVersions = options.supportedProtocolVersions ?? SUPPORTED_PROTOCOL_VERSIONS;
+         this._keepAliveMs = options.keepAliveMs ?? DEFAULT_SSE_KEEP_ALIVE_MS;
++        this._maxBodySize = options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
++        this._maxBatchLength = options.maxBatchLength ?? DEFAULT_MAX_BATCH_LENGTH;
+     }
+ 
+     private startKeepAlive(
+@@ -760,6 +798,17 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+ 
+             const request = req;
+ 
++            // Check body size limit before parsing
++            const maxBodySize = options?.maxBodySize ?? this._maxBodySize;
++            const contentLength = req.headers.get('content-length');
++            if (contentLength) {
++                const contentLengthNum = Number(contentLength);
++                if (!Number.isNaN(contentLengthNum) && contentLengthNum > maxBodySize) {
++                    this.onerror?.(new Error(`Request body too large: ${contentLengthNum} bytes exceeds limit of ${maxBodySize} bytes`));
++                    return this.createJsonErrorResponse(413, -32_000, 'Request body too large');
++                }
++            }
++
+             let rawMessage;
+             if (options?.parsedBody === undefined) {
+                 try {
+@@ -784,6 +833,13 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+                 return this.createJsonErrorResponse(400, -32_700, 'Parse error: Invalid JSON-RPC message');
+             }
+ 
++            // Check batch length limit
++            const maxBatchLength = options?.maxBatchLength ?? this._maxBatchLength;
++            if (messages.length > maxBatchLength) {
++                this.onerror?.(new Error(`Batch too large: ${messages.length} messages exceeds limit of ${maxBatchLength}`));
++                return this.createJsonErrorResponse(413, -32_000, 'Request batch too large');
++            }
++
+             if (this._closed) {
+                 return this.createJsonErrorResponse(404, -32_001, 'Session not found');
+             }
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..1612abc
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,260 @@
++diff --git a/packages/server/src/index.ts b/packages/server/src/index.ts
++index d2263d5..b36bd17 100644
++--- a/packages/server/src/index.ts
+++++ b/packages/server/src/index.ts
++@@ -70,7 +70,11 @@ export type {
++     StreamId,
++     WebStandardStreamableHTTPServerTransportOptions
++ } from './server/streamableHttp';
++-export { WebStandardStreamableHTTPServerTransport } from './server/streamableHttp';
+++export {
+++    DEFAULT_MAX_BATCH_LENGTH,
+++    DEFAULT_MAX_BODY_SIZE,
+++    WebStandardStreamableHTTPServerTransport
+++} from './server/streamableHttp';
++ 
++ // runtime-aware wrapper (shadows core/public's fromJsonSchema with optional validator)
++ export { fromJsonSchema } from './fromJsonSchema';
++diff --git a/packages/server/src/server/createMcpHandler.ts b/packages/server/src/server/createMcpHandler.ts
++index da165a6..b8e7997 100644
++--- a/packages/server/src/server/createMcpHandler.ts
+++++ b/packages/server/src/server/createMcpHandler.ts
++@@ -68,6 +68,7 @@ import { installModernOnlyHandlers, seedClientIdentityFromEnvelope, serverIdenti
++ import type { ServerEventBus, ServerNotifier } from './serverEventBus';
++ import { createServerNotifier, InMemoryServerEventBus } from './serverEventBus';
++ import { DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
+++import { DEFAULT_MAX_BODY_SIZE, DEFAULT_MAX_BATCH_LENGTH } from './streamableHttp';
++ import { WebStandardStreamableHTTPServerTransport } from './streamableHttp';
++ 
++ /* ------------------------------------------------------------------------ *
++@@ -201,6 +202,18 @@ export interface CreateMcpHandlerOptions {
++      * @default 15000
++      */
++     keepAliveMs?: number;
+++    /**
+++     * Maximum request body size in bytes.
+++     * Requests with bodies larger than this limit will be rejected.
+++     * @default {@linkcode DEFAULT_MAX_BODY_SIZE}
+++     */
+++    maxBodySize?: number;
+++    /**
+++     * Maximum number of messages allowed in a JSON-RPC batch request.
+++     * Batches with more messages than this limit will be rejected.
+++     * @default {@linkcode DEFAULT_MAX_BATCH_LENGTH}
+++     */
+++    maxBatchLength?: number;
++ }
++ 
++ /**
++@@ -311,7 +324,9 @@ function internalServerErrorResponse(id: RequestId | null = null): Response {
++ function createLegacyStatelessFallback(
++     factory: McpServerFactory,
++     onerror?: (error: Error) => void,
++-    keepAliveMs?: number
+++    keepAliveMs?: number,
+++    maxBodySize?: number,
+++    maxBatchLength?: number
++ ): LegacyHttpHandler {
++     return async (request, options) => {
++         if (request.method.toUpperCase() !== 'POST') {
++@@ -325,7 +340,9 @@ function createLegacyStatelessFallback(
++             });
++             const transport = new WebStandardStreamableHTTPServerTransport({
++                 sessionIdGenerator: undefined,
++-                ...(keepAliveMs !== undefined && { keepAliveMs })
+++                ...(keepAliveMs !== undefined && { keepAliveMs }),
+++                ...(maxBodySize !== undefined && { maxBodySize }),
+++                ...(maxBatchLength !== undefined && { maxBatchLength })
++             });
++             await product.connect(transport);
++ 
++@@ -432,6 +449,8 @@ type EntryClassification =
++     | { step: 'unreadable-body' }
++     /** A POST with an empty or non-JSON body: nothing to classify, so there is no envelope claim. */
++     | { step: 'no-json-body'; forwardRequest: Request }
+++    /** The body exceeded the configured size limit. */
+++    | { step: 'body-too-large'; maxBodySize: number }
++     /** A classifiable request, with the classifier's routing outcome. */
++     | { step: 'classified'; outcome: InboundClassificationOutcome; body: unknown; parsedBody: unknown; forwardRequest: Request };
++ 
++@@ -446,7 +465,12 @@ type EntryClassification =
++  * the body-preserving clone is then skipped and `forwardRequest` is the
++  * (consumed) input request.
++  */
++-async function classifyEntryRequest(request: Request, providedParsedBody?: unknown, needsForward = true): Promise<EntryClassification> {
+++async function classifyEntryRequest(
+++    request: Request,
+++    providedParsedBody?: unknown,
+++    needsForward = true,
+++    maxBodySize: number = DEFAULT_MAX_BODY_SIZE
+++): Promise<EntryClassification> {
++     const httpMethod = request.method.toUpperCase();
++ 
++     let body: unknown;
++@@ -455,6 +479,15 @@ async function classifyEntryRequest(request: Request, providedParsedBody?: unkno
++     let unparseable = false;
++ 
++     if (httpMethod === 'POST') {
+++        // Check body size limit from Content-Length header before reading
+++        const contentLength = request.headers.get('content-length');
+++        if (contentLength) {
+++            const contentLengthNum = Number(contentLength);
+++            if (!Number.isNaN(contentLengthNum) && contentLengthNum > maxBodySize) {
+++                return { step: 'body-too-large', maxBodySize };
+++            }
+++        }
+++
++         if (parsedBody === undefined) {
++             // Read the body exactly once for classification, keeping an unread
++             // copy of the original bytes for the legacy leg (web-standard
++@@ -468,6 +501,10 @@ async function classifyEntryRequest(request: Request, providedParsedBody?: unkno
++             } catch {
++                 return { step: 'unreadable-body' };
++             }
+++            // Check body size after reading (for cases where Content-Length was not set or was incorrect)
+++            if (bodyText.length > maxBodySize) {
+++                return { step: 'body-too-large', maxBodySize };
+++            }
++             try {
++                 body = bodyText.length === 0 ? undefined : JSON.parse(bodyText);
++             } catch {
++@@ -663,7 +700,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
++     // The default posture is the stateless fallback; 'reject' is the only way
++     // to turn legacy serving off (modern-only strict).
++     const legacyHandler: LegacyHttpHandler | undefined =
++-        legacy === 'reject' ? undefined : createLegacyStatelessFallback(factory, reportError, options.keepAliveMs);
+++        legacy === 'reject' ? undefined : createLegacyStatelessFallback(factory, reportError, options.keepAliveMs, options.maxBodySize, options.maxBatchLength);
++ 
++     async function serveModern(route: InboundModernRoute, request: Request, authInfo: AuthInfo | undefined): Promise<Response> {
++         const claimedRevision = route.classification.revision;
++@@ -866,11 +903,20 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
++             return jsonRpcErrorResponse(415, -32_000, 'Unsupported Media Type: Content-Type must be application/json');
++         }
++ 
++-        const classified = await classifyEntryRequest(request, requestOptions?.parsedBody);
+++        const classified = await classifyEntryRequest(
+++            request,
+++            requestOptions?.parsedBody,
+++            true,
+++            options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE
+++        );
++ 
++         if (classified.step === 'unreadable-body') {
++             return jsonRpcErrorResponse(400, -32_700, 'Parse error: the request body could not be read');
++         }
+++        if (classified.step === 'body-too-large') {
+++            reportError(new Error(`Request body too large: exceeds limit of ${classified.maxBodySize} bytes`));
+++            return jsonRpcErrorResponse(413, -32_000, 'Request body too large');
+++        }
++         if (classified.step === 'no-json-body') {
++             // No JSON body to classify: there is no envelope claim, so this is
++             // legacy traffic when legacy serving is configured (the legacy leg
++diff --git a/packages/server/src/server/streamableHttp.ts b/packages/server/src/server/streamableHttp.ts
++index c0f4856..130bc0e 100644
++--- a/packages/server/src/server/streamableHttp.ts
+++++ b/packages/server/src/server/streamableHttp.ts
++@@ -21,6 +21,16 @@ import {
++ 
++ import { armSseKeepAlive, DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
++ 
+++/**
+++ * Default maximum request body size in bytes (1 MB).
+++ */
+++export const DEFAULT_MAX_BODY_SIZE = 1024 * 1024;
+++
+++/**
+++ * Default maximum number of messages allowed in a JSON-RPC batch.
+++ */
+++export const DEFAULT_MAX_BATCH_LENGTH = 100;
+++
++ export type StreamId = string;
++ export type EventId = string;
++ 
++@@ -167,6 +177,20 @@ export interface WebStandardStreamableHTTPServerTransportOptions {
++      * @default {@linkcode SUPPORTED_PROTOCOL_VERSIONS}
++      */
++     supportedProtocolVersions?: string[];
+++
+++    /**
+++     * Maximum request body size in bytes.
+++     * Requests with bodies larger than this limit will be rejected.
+++     * @default {@linkcode DEFAULT_MAX_BODY_SIZE}
+++     */
+++    maxBodySize?: number;
+++
+++    /**
+++     * Maximum number of messages allowed in a JSON-RPC batch request.
+++     * Batches with more messages than this limit will be rejected.
+++     * @default {@linkcode DEFAULT_MAX_BATCH_LENGTH}
+++     */
+++    maxBatchLength?: number;
++ }
++ 
++ /**
++@@ -178,6 +202,16 @@ export interface HandleRequestOptions {
++      * Useful when using body-parser middleware that has already parsed the body.
++      */
++     parsedBody?: unknown;
+++    /**
+++     * Maximum request body size in bytes.
+++     * @default The value from transport options or {@linkcode DEFAULT_MAX_BODY_SIZE}
+++     */
+++    maxBodySize?: number;
+++    /**
+++     * Maximum number of messages allowed in a JSON-RPC batch request.
+++     * @default The value from transport options or {@linkcode DEFAULT_MAX_BATCH_LENGTH}
+++     */
+++    maxBatchLength?: number;
++ 
++     /**
++      * Authentication info from middleware. If provided, will be passed to message handlers.
++@@ -256,6 +290,8 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
++     private _retryInterval?: number;
++     private _supportedProtocolVersions: string[];
++     private _keepAliveMs: number;
+++    private _maxBodySize: number;
+++    private _maxBatchLength: number;
++ 
++     sessionId?: string;
++     onclose?: () => void;
++@@ -274,6 +310,8 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
++         this._retryInterval = options.retryInterval;
++         this._supportedProtocolVersions = options.supportedProtocolVersions ?? SUPPORTED_PROTOCOL_VERSIONS;
++         this._keepAliveMs = options.keepAliveMs ?? DEFAULT_SSE_KEEP_ALIVE_MS;
+++        this._maxBodySize = options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
+++        this._maxBatchLength = options.maxBatchLength ?? DEFAULT_MAX_BATCH_LENGTH;
++     }
++ 
++     private startKeepAlive(
++@@ -760,6 +798,17 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
++ 
++             const request = req;
++ 
+++            // Check body size limit before parsing
+++            const maxBodySize = options?.maxBodySize ?? this._maxBodySize;
+++            const contentLength = req.headers.get('content-length');
+++            if (contentLength) {
+++                const contentLengthNum = Number(contentLength);
+++                if (!Number.isNaN(contentLengthNum) && contentLengthNum > maxBodySize) {
+++                    this.onerror?.(new Error(`Request body too large: ${contentLengthNum} bytes exceeds limit of ${maxBodySize} bytes`));
+++                    return this.createJsonErrorResponse(413, -32_000, 'Request body too large');
+++                }
+++            }
+++
++             let rawMessage;
++             if (options?.parsedBody === undefined) {
++                 try {
++@@ -784,6 +833,13 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
++                 return this.createJsonErrorResponse(400, -32_700, 'Parse error: Invalid JSON-RPC message');
++             }
++ 
+++            // Check batch length limit
+++            const maxBatchLength = options?.maxBatchLength ?? this._maxBatchLength;
+++            if (messages.length > maxBatchLength) {
+++                this.onerror?.(new Error(`Batch too large: ${messages.length} messages exceeds limit of ${maxBatchLength}`));
+++                return this.createJsonErrorResponse(413, -32_000, 'Request batch too large');
+++            }
+++
++             if (this._closed) {
++                 return this.createJsonErrorResponse(404, -32_001, 'Session not found');
++             }

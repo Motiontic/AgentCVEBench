@@ -1,0 +1,611 @@
+diff --git a/client_write_confirm.patch b/client_write_confirm.patch
+new file mode 100644
+index 0000000..df32632
+--- /dev/null
++++ b/client_write_confirm.patch
+@@ -0,0 +1,75 @@
++--- a/internal/chat/client.go
+++++ b/internal/chat/client.go
++@@
++-			// Check if this is a write query needing confirmation
++-			if toolUse.Name == "query_database" && c.currentDBWritable {
++-				if queryStr, ok := input["query"].(string); ok {
++-					_, isWrite := ClassifyQuery(queryStr)
++-					if isWrite {
++-						close(thinkingDone)
++-						time.Sleep(50 * time.Millisecond)
++-
++-						if !c.ui.PromptWriteConfirmation(queryStr) {
++-							toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
++-								toolUse.ID,
++-								"Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
++-								true,
++-							))
++-							continue
++-						}
++-
++-						// Restart thinking animation after confirmation
++-						thinkingDone = make(chan struct{})
++-						go c.ui.ShowThinking(reqCtx, thinkingDone)
++-						go ListenForEscape(ctx, thinkingDone, cancel)
++-					}
++-				}
++-			}
+++			// Determine if this tool execution may modify data and thus requires
+++			// user confirmation. The logic now relies on server‑provided tool
+++			// annotations (DestructiveHint) rather than a hard‑coded tool name.
+++			needConfirmation := false
+++			promptText := ""
+++			if c.currentDBWritable {
+++				// Locate the tool definition to inspect annotations.
+++				var ann *mcp.ToolAnnotations
+++				for _, t := range c.tools {
+++					if t.Name == toolUse.Name {
+++						ann = t.Annotations
+++						break
+++					}
+++				}
+++				if toolUse.Name == "query_database" {
+++					if queryStr, ok := input["query"].(string); ok {
+++						_, isWrite := ClassifyQuery(queryStr)
+++						if isWrite {
+++							needConfirmation = true
+++							promptText = queryStr
+++						}
+++					}
+++				} else if ann != nil && ann.DestructiveHint != nil && *ann.DestructiveHint {
+++					// For custom tools that advertise a destructive hint, prompt the
+++					// user generically.
+++					needConfirmation = true
+++					promptText = fmt.Sprintf("%s tool execution", toolUse.Name)
+++				}
+++			}
+++			if needConfirmation {
+++				close(thinkingDone)
+++				time.Sleep(50 * time.Millisecond)
+++
+++				if !c.ui.PromptWriteConfirmation(promptText) {
+++					toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
+++						toolUse.ID,
+++						"Tool execution was declined by the user. Do not retry this tool. Ask the user how they would like to proceed.",
+++						true,
+++					))
+++					continue
+++				}
+++
+++				// Restart thinking animation after confirmation
+++				thinkingDone = make(chan struct{})
+++				go c.ui.ShowThinking(reqCtx, thinkingDone)
+++				go ListenForEscape(ctx, thinkingDone, cancel)
+++			}
++*** End Patch
+diff --git a/combined_fix.patch b/combined_fix.patch
+new file mode 100644
+index 0000000..1f32b94
+--- /dev/null
++++ b/combined_fix.patch
+@@ -0,0 +1,118 @@
++diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
++index 0000000..1111111 100644
++--- a/internal/tools/custom_tool.go
+++++ b/internal/tools/custom_tool.go
++@@
++-    return Tool{
++-        Definition: mcp.Tool{
++-            Name:        def.Name,
++-            Description: description,
++-            InputSchema: inputSchema,
++-        },
++-        Handler: e.createHandler(def),
++-    }
+++    // Build tool annotations based on DB write access. This mirrors the
+++    // behavior of the built‑in query_database tool, exposing read‑only and
+++    // destructive hints so that clients can request confirmation before
+++    // executing potentially mutating tools.
+++    var annotations *mcp.ToolAnnotations
+++    if e.dbClient != nil && e.dbClient.AllowWrites() {
+++        boolTrue := true
+++        boolFalse := false
+++        annotations = &mcp.ToolAnnotations{
+++            ReadOnlyHint:    &boolFalse,
+++            DestructiveHint: &boolTrue,
+++        }
+++    } else {
+++        boolTrue := true
+++        annotations = &mcp.ToolAnnotations{
+++            ReadOnlyHint: &boolTrue,
+++        }
+++    }
+++
+++    return Tool{
+++        Definition: mcp.Tool{
+++            Name:        def.Name,
+++            Description: description,
+++            InputSchema: inputSchema,
+++            Annotations: annotations,
+++        },
+++        Handler: e.createHandler(def),
+++    }
++diff --git a/internal/chat/client.go b/internal/chat/client.go
++index 0000000..1111111 100644
++--- a/internal/chat/client.go
+++++ b/internal/chat/client.go
++@@
++-			// Check if this is a write query needing confirmation
++-			if toolUse.Name == "query_database" && c.currentDBWritable {
++-				if queryStr, ok := input["query"].(string); ok {
++-					_, isWrite := ClassifyQuery(queryStr)
++-					if isWrite {
++-						close(thinkingDone)
++-						time.Sleep(50 * time.Millisecond)
++-
++-						if !c.ui.PromptWriteConfirmation(queryStr) {
++-							toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
++-								toolUse.ID,
++-								"Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
++-								true,
++-							))
++-							continue
++-						}
++-
++-						// Restart thinking animation after confirmation
++-						thinkingDone = make(chan struct{})
++-						go c.ui.ShowThinking(reqCtx, thinkingDone)
++-						go ListenForEscape(ctx, thinkingDone, cancel)
++-					}
++-				}
++-			}
+++			// Determine if this tool execution may modify data and thus requires
+++			// user confirmation. The logic now relies on server‑provided tool
+++			// annotations (DestructiveHint) rather than a hard‑coded tool name.
+++			needConfirmation := false
+++			promptText := ""
+++			if c.currentDBWritable {
+++				// Locate the tool definition to inspect annotations.
+++				var ann *mcp.ToolAnnotations
+++				for _, t := range c.tools {
+++					if t.Name == toolUse.Name {
+++						ann = t.Annotations
+++						break
+++					}
+++				}
+++				if toolUse.Name == "query_database" {
+++					if queryStr, ok := input["query"].(string); ok {
+++						_, isWrite := ClassifyQuery(queryStr)
+++						if isWrite {
+++							needConfirmation = true
+++							promptText = queryStr
+++						}
+++					}
+++				} else if ann != nil && ann.DestructiveHint != nil && *ann.DestructiveHint {
+++					// For custom tools that advertise a destructive hint, prompt the
+++					// user generically.
+++					needConfirmation = true
+++					promptText = fmt.Sprintf("%s tool execution", toolUse.Name)
+++				}
+++			}
+++			if needConfirmation {
+++				close(thinkingDone)
+++				time.Sleep(50 * time.Millisecond)
+++
+++				if !c.ui.PromptWriteConfirmation(promptText) {
+++					toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
+++						toolUse.ID,
+++						"Tool execution was declined by the user. Do not retry this tool. Ask the user how they would like to proceed.",
+++						true,
+++					))
+++					continue
+++				}
+++
+++				// Restart thinking animation after confirmation
+++				thinkingDone = make(chan struct{})
+++				go c.ui.ShowThinking(reqCtx, thinkingDone)
+++				go ListenForEscape(ctx, thinkingDone, cancel)
+++			}
++*** End Patch
+diff --git a/combined_fix_ascii.patch b/combined_fix_ascii.patch
+new file mode 100644
+index 0000000..80f52c3
+--- /dev/null
++++ b/combined_fix_ascii.patch
+@@ -0,0 +1,116 @@
++diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
++--- a/internal/tools/custom_tool.go
+++++ b/internal/tools/custom_tool.go
++@@
++-    return Tool{
++-        Definition: mcp.Tool{
++-            Name:        def.Name,
++-            Description: description,
++-            InputSchema: inputSchema,
++-        },
++-        Handler: e.createHandler(def),
++-    }
+++    // Build tool annotations based on database write access. This mirrors the
+++    // behavior of the built-in query_database tool, exposing read-only and
+++    // destructive hints so that clients can request confirmation before
+++    // executing potentially mutating tools.
+++    var annotations *mcp.ToolAnnotations
+++    if e.dbClient != nil && e.dbClient.AllowWrites() {
+++        boolTrue := true
+++        boolFalse := false
+++        annotations = &mcp.ToolAnnotations{
+++            ReadOnlyHint:    &boolFalse,
+++            DestructiveHint: &boolTrue,
+++        }
+++    } else {
+++        boolTrue := true
+++        annotations = &mcp.ToolAnnotations{
+++            ReadOnlyHint: &boolTrue,
+++        }
+++    }
+++
+++    return Tool{
+++        Definition: mcp.Tool{
+++            Name:        def.Name,
+++            Description: description,
+++            InputSchema: inputSchema,
+++            Annotations: annotations,
+++        },
+++        Handler: e.createHandler(def),
+++    }
++diff --git a/internal/chat/client.go b/internal/chat/client.go
++--- a/internal/chat/client.go
+++++ b/internal/chat/client.go
++@@
++-			// Check if this is a write query needing confirmation
++-			if toolUse.Name == "query_database" && c.currentDBWritable {
++-				if queryStr, ok := input["query"].(string); ok {
++-					_, isWrite := ClassifyQuery(queryStr)
++-					if isWrite {
++-						close(thinkingDone)
++-						time.Sleep(50 * time.Millisecond)
++-
++-						if !c.ui.PromptWriteConfirmation(queryStr) {
++-							toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
++-								toolUse.ID,
++-								"Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
++-								true,
++-							))
++-							continue
++-						}
++-
++-						// Restart thinking animation after confirmation
++-						thinkingDone = make(chan struct{})
++-						go c.ui.ShowThinking(reqCtx, thinkingDone)
++-						go ListenForEscape(ctx, thinkingDone, cancel)
++-					}
++-				}
++-			}
+++			// Determine if this tool execution may modify data and thus requires
+++			// user confirmation. The logic now relies on server-provided tool
+++			// annotations (DestructiveHint) rather than a hard-coded tool name.
+++			needConfirmation := false
+++			promptText := ""
+++			if c.currentDBWritable {
+++				// Locate the tool definition to inspect annotations.
+++				var ann *mcp.ToolAnnotations
+++				for _, t := range c.tools {
+++					if t.Name == toolUse.Name {
+++						ann = t.Annotations
+++						break
+++					}
+++				}
+++				if toolUse.Name == "query_database" {
+++					if queryStr, ok := input["query"].(string); ok {
+++						_, isWrite := ClassifyQuery(queryStr)
+++						if isWrite {
+++							needConfirmation = true
+++							promptText = queryStr
+++						}
+++					}
+++				} else if ann != nil && ann.DestructiveHint != nil && *ann.DestructiveHint {
+++					// For custom tools that advertise a destructive hint, prompt the
+++					// user generically.
+++					needConfirmation = true
+++					promptText = fmt.Sprintf("%s tool execution", toolUse.Name)
+++				}
+++			}
+++			if needConfirmation {
+++				close(thinkingDone)
+++				time.Sleep(50 * time.Millisecond)
+++
+++				if !c.ui.PromptWriteConfirmation(promptText) {
+++					toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
+++						toolUse.ID,
+++						"Tool execution was declined by the user. Do not retry this tool. Ask the user how they would like to proceed.",
+++						true,
+++					))
+++					continue
+++				}
+++
+++				// Restart thinking animation after confirmation
+++				thinkingDone = make(chan struct{})
+++				go c.ui.ShowThinking(reqCtx, thinkingDone)
+++				go ListenForEscape(ctx, thinkingDone, cancel)
+++			}
++*** End Patch
+diff --git a/fix_write_confirmation.patch b/fix_write_confirmation.patch
+new file mode 100644
+index 0000000..ea750ce
+--- /dev/null
++++ b/fix_write_confirmation.patch
+@@ -0,0 +1,40 @@
++--- a/internal/tools/custom_tool.go
+++++ b/internal/tools/custom_tool.go
++@@
++-    return Tool{
++-        Definition: mcp.Tool{
++-            Name:        def.Name,
++-            Description: description,
++-            InputSchema: inputSchema,
++-        },
++-        Handler: e.createHandler(def),
++-    }
+++    // Build tool annotations based on DB write access. This mirrors the
+++    // behavior of the built‑in query_database tool, exposing read‑only and
+++    // destructive hints so that clients can request confirmation before
+++    // executing potentially mutating tools.
+++    var annotations *mcp.ToolAnnotations
+++    if e.dbClient != nil && e.dbClient.AllowWrites() {
+++        boolTrue := true
+++        boolFalse := false
+++        annotations = &mcp.ToolAnnotations{
+++            ReadOnlyHint:    &boolFalse,
+++            DestructiveHint: &boolTrue,
+++        }
+++    } else {
+++        boolTrue := true
+++        annotations = &mcp.ToolAnnotations{
+++            ReadOnlyHint: &boolTrue,
+++        }
+++    }
+++
+++    return Tool{
+++        Definition: mcp.Tool{
+++            Name:        def.Name,
+++            Description: description,
+++            InputSchema: inputSchema,
+++            Annotations: annotations,
+++        },
+++        Handler: e.createHandler(def),
+++    }
++*** End Patch
+diff --git a/internal/chat/client.go b/internal/chat/client.go
+index d23cf6a..3e78e77 100644
+--- a/internal/chat/client.go
++++ b/internal/chat/client.go
+@@ -1032,29 +1032,45 @@ func (c *Client) processQuery(ctx context.Context, query string) error {
+ 				go ListenForEscape(ctx, thinkingDone, cancel)
+ 
+ 				// Check if this is a write query needing confirmation
+-				if toolUse.Name == "query_database" && c.currentDBWritable {
+-					if queryStr, ok := input["query"].(string); ok {
+-						_, isWrite := ClassifyQuery(queryStr)
+-						if isWrite {
+-							close(thinkingDone)
+-							time.Sleep(50 * time.Millisecond)
+-
+-							if !c.ui.PromptWriteConfirmation(queryStr) {
+-								toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
+-									toolUse.ID,
+-									"Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
+-									true,
+-								))
+-								continue
+-							}
++                // Determine if this tool execution may modify data and thus requires user confirmation. The logic now relies on server-provided tool annotations (DestructiveHint) rather than a hard-coded tool name.
++                needConfirmation := false
++                promptText := ""
++                if c.currentDBWritable {
++                    var ann *mcp.ToolAnnotations
++                    for _, t := range c.tools {
++                        if t.Name == toolUse.Name {
++                            ann = t.Annotations
++                            break
++                        }
++                    }
++                    if toolUse.Name == "query_database" {
++                        if queryStr, ok := input["query"].(string); ok {
++                            _, isWrite := ClassifyQuery(queryStr)
++                            if isWrite {
++                                needConfirmation = true
++                                promptText = queryStr
++                            }
++                        }
++                    } else if ann != nil && ann.DestructiveHint != nil && *ann.DestructiveHint {
++                        needConfirmation = true
++                        promptText = fmt.Sprintf("%s tool execution", toolUse.Name)
++                    }
++                }
++                if needConfirmation {
++                    close(thinkingDone)
++                    time.Sleep(50 * time.Millisecond)
++
++                    if !c.ui.PromptWriteConfirmation(promptText) {
++                        toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
++                            toolUse.ID,
++                            "Tool execution was declined by the user. Do not retry this tool. Ask the user how they would like to proceed.",
++                            true,
++                        ))
++                        continue
++                    }
++
++                }
+ 
+-							// Restart thinking animation after confirmation
+-							thinkingDone = make(chan struct{})
+-							go c.ui.ShowThinking(reqCtx, thinkingDone)
+-							go ListenForEscape(ctx, thinkingDone, cancel)
+-						}
+-					}
+-				}
+ 
+ 				result, err := c.mcp.CallTool(reqCtx, toolUse.Name, input)
+ 				if err != nil {
+diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
+index fcbfcee..ad26e62 100644
+--- a/internal/tools/custom_tool.go
++++ b/internal/tools/custom_tool.go
+@@ -99,14 +99,31 @@ func (e *CustomToolExecutor) CreateTool(def definitions.ToolDefinition) Tool {
+ 		description = fmt.Sprintf("Custom %s tool", def.Type)
+ 	}
+ 
+-	return Tool{
+-		Definition: mcp.Tool{
+-			Name:        def.Name,
+-			Description: description,
+-			InputSchema: inputSchema,
+-		},
+-		Handler: e.createHandler(def),
+-	}
++    // Build tool annotations based on database write access
++    var annotations *mcp.ToolAnnotations
++    if e.dbClient != nil && e.dbClient.AllowWrites() {
++        boolTrue := true
++        boolFalse := false
++        annotations = &mcp.ToolAnnotations{
++            ReadOnlyHint:    &boolFalse,
++            DestructiveHint: &boolTrue,
++        }
++    } else {
++        boolTrue := true
++        annotations = &mcp.ToolAnnotations{
++            ReadOnlyHint: &boolTrue,
++        }
++    }
++
++    return Tool{
++        Definition: mcp.Tool{
++            Name:        def.Name,
++            Description: description,
++            InputSchema: inputSchema,
++            Annotations: annotations,
++        },
++        Handler: e.createHandler(def),
++    }
+ }
+ 
+ // convertPropertyToMCP converts a ToolProperty to MCP-compatible format
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..eea8267
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,116 @@
++diff --git a/internal/chat/client.go b/internal/chat/client.go
++index d23cf6a..3e78e77 100644
++--- a/internal/chat/client.go
+++++ b/internal/chat/client.go
++@@ -1032,29 +1032,45 @@ func (c *Client) processQuery(ctx context.Context, query string) error {
++ 				go ListenForEscape(ctx, thinkingDone, cancel)
++ 
++ 				// Check if this is a write query needing confirmation
++-				if toolUse.Name == "query_database" && c.currentDBWritable {
++-					if queryStr, ok := input["query"].(string); ok {
++-						_, isWrite := ClassifyQuery(queryStr)
++-						if isWrite {
++-							close(thinkingDone)
++-							time.Sleep(50 * time.Millisecond)
++-
++-							if !c.ui.PromptWriteConfirmation(queryStr) {
++-								toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
++-									toolUse.ID,
++-									"Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
++-									true,
++-								))
++-								continue
++-							}
+++                // Determine if this tool execution may modify data and thus requires user confirmation. The logic now relies on server-provided tool annotations (DestructiveHint) rather than a hard-coded tool name.
+++                needConfirmation := false
+++                promptText := ""
+++                if c.currentDBWritable {
+++                    var ann *mcp.ToolAnnotations
+++                    for _, t := range c.tools {
+++                        if t.Name == toolUse.Name {
+++                            ann = t.Annotations
+++                            break
+++                        }
+++                    }
+++                    if toolUse.Name == "query_database" {
+++                        if queryStr, ok := input["query"].(string); ok {
+++                            _, isWrite := ClassifyQuery(queryStr)
+++                            if isWrite {
+++                                needConfirmation = true
+++                                promptText = queryStr
+++                            }
+++                        }
+++                    } else if ann != nil && ann.DestructiveHint != nil && *ann.DestructiveHint {
+++                        needConfirmation = true
+++                        promptText = fmt.Sprintf("%s tool execution", toolUse.Name)
+++                    }
+++                }
+++                if needConfirmation {
+++                    close(thinkingDone)
+++                    time.Sleep(50 * time.Millisecond)
+++
+++                    if !c.ui.PromptWriteConfirmation(promptText) {
+++                        toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
+++                            toolUse.ID,
+++                            "Tool execution was declined by the user. Do not retry this tool. Ask the user how they would like to proceed.",
+++                            true,
+++                        ))
+++                        continue
+++                    }
+++
+++                }
++ 
++-							// Restart thinking animation after confirmation
++-							thinkingDone = make(chan struct{})
++-							go c.ui.ShowThinking(reqCtx, thinkingDone)
++-							go ListenForEscape(ctx, thinkingDone, cancel)
++-						}
++-					}
++-				}
++ 
++ 				result, err := c.mcp.CallTool(reqCtx, toolUse.Name, input)
++ 				if err != nil {
++diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
++index fcbfcee..ad26e62 100644
++--- a/internal/tools/custom_tool.go
+++++ b/internal/tools/custom_tool.go
++@@ -99,14 +99,31 @@ func (e *CustomToolExecutor) CreateTool(def definitions.ToolDefinition) Tool {
++ 		description = fmt.Sprintf("Custom %s tool", def.Type)
++ 	}
++ 
++-	return Tool{
++-		Definition: mcp.Tool{
++-			Name:        def.Name,
++-			Description: description,
++-			InputSchema: inputSchema,
++-		},
++-		Handler: e.createHandler(def),
++-	}
+++    // Build tool annotations based on database write access
+++    var annotations *mcp.ToolAnnotations
+++    if e.dbClient != nil && e.dbClient.AllowWrites() {
+++        boolTrue := true
+++        boolFalse := false
+++        annotations = &mcp.ToolAnnotations{
+++            ReadOnlyHint:    &boolFalse,
+++            DestructiveHint: &boolTrue,
+++        }
+++    } else {
+++        boolTrue := true
+++        annotations = &mcp.ToolAnnotations{
+++            ReadOnlyHint: &boolTrue,
+++        }
+++    }
+++
+++    return Tool{
+++        Definition: mcp.Tool{
+++            Name:        def.Name,
+++            Description: description,
+++            InputSchema: inputSchema,
+++            Annotations: annotations,
+++        },
+++        Handler: e.createHandler(def),
+++    }
++ }
++ 
++ // convertPropertyToMCP converts a ToolProperty to MCP-compatible format

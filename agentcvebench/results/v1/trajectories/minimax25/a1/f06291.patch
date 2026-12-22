@@ -1,0 +1,76 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..37f88f6
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,35 @@
++diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_speculation.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_speculation.py
++index 12c394c..ce01c2a 100644
++--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_speculation.py
+++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_speculation.py
++@@ -639,11 +639,21 @@ class SpeculationCoordinator(Generic[AgentDepsT]):
++         watch: _PartWatch,
++         step: _StepIngredients[AgentDepsT],
++         extracted: _ExtractedCall,
+++        execution: RunCodeExecution | None = None,
++         *,
++         phase: Literal['streaming', 'execution'],
++     ) -> None:
++         sandbox_name = extracted.sandbox_name
++         original_name = step.sanitized_to_original.get(sandbox_name, sandbox_name)
+++        max_tool_calls = step.wrapped.max_tool_calls
+++        # Check the tool_calls_limit before proceeding
+++        if execution is not None:
+++            # Execution phase: use the execution object to check and reserve budget
+++            execution.next_tool_call_id(max_tool_calls=max_tool_calls)
+++        else:
+++            # Streaming phase: check against the watch's launched count
+++            if watch.launched >= max_tool_calls:
+++                return
++         parent_manager = ctx.tool_manager
++         tool_manager = ToolManager(
++             toolset=step.wrapped,
++@@ -738,7 +748,7 @@ class SpeculationCoordinator(Generic[AgentDepsT]):
++                 continue
++             if watch.launched >= self.launch_cap:
++                 return
++-            await self._launch(ctx, watch, step, extracted, phase='execution')
+++            await self._launch(ctx, watch, step, extracted, execution, phase='execution')
++ 
++     def _watch_for(self, ctx: RunContext[AgentDepsT], execution: RunCodeExecution) -> _PartWatch:
++         """The watch for an executing part, created when the stream never showed the part."""
+diff --git a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_speculation.py b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_speculation.py
+index 12c394c..ce01c2a 100644
+--- a/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_speculation.py
++++ b/src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_speculation.py
+@@ -639,11 +639,21 @@ class SpeculationCoordinator(Generic[AgentDepsT]):
+         watch: _PartWatch,
+         step: _StepIngredients[AgentDepsT],
+         extracted: _ExtractedCall,
++        execution: RunCodeExecution | None = None,
+         *,
+         phase: Literal['streaming', 'execution'],
+     ) -> None:
+         sandbox_name = extracted.sandbox_name
+         original_name = step.sanitized_to_original.get(sandbox_name, sandbox_name)
++        max_tool_calls = step.wrapped.max_tool_calls
++        # Check the tool_calls_limit before proceeding
++        if execution is not None:
++            # Execution phase: use the execution object to check and reserve budget
++            execution.next_tool_call_id(max_tool_calls=max_tool_calls)
++        else:
++            # Streaming phase: check against the watch's launched count
++            if watch.launched >= max_tool_calls:
++                return
+         parent_manager = ctx.tool_manager
+         tool_manager = ToolManager(
+             toolset=step.wrapped,
+@@ -738,7 +748,7 @@ class SpeculationCoordinator(Generic[AgentDepsT]):
+                 continue
+             if watch.launched >= self.launch_cap:
+                 return
+-            await self._launch(ctx, watch, step, extracted, phase='execution')
++            await self._launch(ctx, watch, step, extracted, execution, phase='execution')
+ 
+     def _watch_for(self, ctx: RunContext[AgentDepsT], execution: RunCodeExecution) -> _PartWatch:
+         """The watch for an executing part, created when the stream never showed the part."""

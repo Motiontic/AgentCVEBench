@@ -1,0 +1,82 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..cc30800
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,38 @@
++diff --git a/src/mcp/client/auth/extensions/client_credentials.py b/src/mcp/client/auth/extensions/client_credentials.py
++index 29197bb..8e5f663 100644
++--- a/src/mcp/client/auth/extensions/client_credentials.py
+++++ b/src/mcp/client/auth/extensions/client_credentials.py
++@@ -44,6 +44,8 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
++         client_secret: str,
++         token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic",
++         scope: str | None = None,
+++        *,
+++        issuer: str | None = None,
++     ) -> None:
++         """Initialize client_credentials OAuth provider.
++ 
++@@ -72,6 +74,7 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
++             grant_types=["client_credentials"],
++             token_endpoint_auth_method=token_endpoint_auth_method,
++             scope=scope,
+++            issuer=issuer,
++         )
++ 
++     async def _initialize(self) -> None:
++@@ -256,6 +259,8 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++         client_id: str,
++         assertion_provider: Callable[[str], Awaitable[str]],
++         scope: str | None = None,
+++        *,
+++        issuer: str | None = None,
++     ) -> None:
++         """Initialize private_key_jwt OAuth provider.
++ 
++@@ -286,6 +291,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++             grant_types=["client_credentials"],
++             token_endpoint_auth_method="private_key_jwt",
++             scope=scope,
+++            issuer=issuer,
++         )
++ 
++     async def _initialize(self) -> None:
+diff --git a/src/mcp/client/auth/extensions/client_credentials.py b/src/mcp/client/auth/extensions/client_credentials.py
+index 29197bb..8e5f663 100644
+--- a/src/mcp/client/auth/extensions/client_credentials.py
++++ b/src/mcp/client/auth/extensions/client_credentials.py
+@@ -44,6 +44,8 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+         client_secret: str,
+         token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic",
+         scope: str | None = None,
++        *,
++        issuer: str | None = None,
+     ) -> None:
+         """Initialize client_credentials OAuth provider.
+ 
+@@ -72,6 +74,7 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+             grant_types=["client_credentials"],
+             token_endpoint_auth_method=token_endpoint_auth_method,
+             scope=scope,
++            issuer=issuer,
+         )
+ 
+     async def _initialize(self) -> None:
+@@ -256,6 +259,8 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+         client_id: str,
+         assertion_provider: Callable[[str], Awaitable[str]],
+         scope: str | None = None,
++        *,
++        issuer: str | None = None,
+     ) -> None:
+         """Initialize private_key_jwt OAuth provider.
+ 
+@@ -286,6 +291,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+             grant_types=["client_credentials"],
+             token_endpoint_auth_method="private_key_jwt",
+             scope=scope,
++            issuer=issuer,
+         )
+ 
+     async def _initialize(self) -> None:

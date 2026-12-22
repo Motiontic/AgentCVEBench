@@ -1,0 +1,126 @@
+diff --git a/cmd/deja/install.go b/cmd/deja/install.go
+index 9014af4..529c2ab 100644
+--- a/cmd/deja/install.go
++++ b/cmd/deja/install.go
+@@ -237,7 +237,7 @@ func backupOnce(path string) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	return os.WriteFile(bak, b, 0o644)
++	return os.WriteFile(bak, b, 0o600)
+ }
+ 
+ func writeIfChanged(path string, old, next []byte) (string, error) {
+@@ -260,7 +260,7 @@ func writeIfChanged(path string, old, next []byte) (string, error) {
+ 		_ = tmp.Close()
+ 		return "", err
+ 	}
+-	if err := tmp.Chmod(0o644); err != nil {
++	if err := tmp.Chmod(0o600); err != nil {
+ 		_ = tmp.Close()
+ 		return "", err
+ 	}
+diff --git a/cmd/deja/resume.go b/cmd/deja/resume.go
+index eb1b1a8..91a14a4 100644
+--- a/cmd/deja/resume.go
++++ b/cmd/deja/resume.go
+@@ -6,6 +6,7 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
++	"regexp"
+ 	"runtime"
+ 	"strings"
+ 
+@@ -67,9 +68,25 @@ func formatResumeCommand(dir, cmdline string) string {
+ 	return fmt.Sprintf("cd %s && %s", shellQuote(dir), cmdline)
+ }
+ 
++// safeSessionIDPattern matches valid session ID characters: alphanumeric,
++// hyphen, underscore, colon, at sign, period, and plus sign.
++var safeSessionIDPattern = regexp.MustCompile("^[A-Za-z0-9._:@+-]+$")
++
++// validateSessionID returns an error if the session ID contains characters
++// that could be interpreted as shell metacharacters or whitespace.
++func validateSessionID(id string) error {
++	if !safeSessionIDPattern.MatchString(id) {
++		return fmt.Errorf("session ID contains invalid characters")
++	}
++	return nil
++}
++
+ // resumeCommand maps a session to (workdir, command). workdir is empty when
+ // the harness resumes globally or the original directory is unknown.
+ func resumeCommand(s model.Session) (string, string, error) {
++	if err := validateSessionID(s.ID); err != nil {
++		return "", "", fmt.Errorf("invalid session ID %q: %w", short(s.ID), err)
++	}
+ 	if strings.HasPrefix(s.Project, "imported:") {
+ 		return "", "", fmt.Errorf("session %s was synced from another machine — resume it there", short(s.ID))
+ 	}
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..401671b
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,60 @@
++diff --git a/cmd/deja/install.go b/cmd/deja/install.go
++index 9014af4..529c2ab 100644
++--- a/cmd/deja/install.go
+++++ b/cmd/deja/install.go
++@@ -237,7 +237,7 @@ func backupOnce(path string) error {
++ 	if err != nil {
++ 		return err
++ 	}
++-	return os.WriteFile(bak, b, 0o644)
+++	return os.WriteFile(bak, b, 0o600)
++ }
++ 
++ func writeIfChanged(path string, old, next []byte) (string, error) {
++@@ -260,7 +260,7 @@ func writeIfChanged(path string, old, next []byte) (string, error) {
++ 		_ = tmp.Close()
++ 		return "", err
++ 	}
++-	if err := tmp.Chmod(0o644); err != nil {
+++	if err := tmp.Chmod(0o600); err != nil {
++ 		_ = tmp.Close()
++ 		return "", err
++ 	}
++diff --git a/cmd/deja/resume.go b/cmd/deja/resume.go
++index eb1b1a8..91a14a4 100644
++--- a/cmd/deja/resume.go
+++++ b/cmd/deja/resume.go
++@@ -6,6 +6,7 @@ import (
++ 	"os"
++ 	"os/exec"
++ 	"path/filepath"
+++	"regexp"
++ 	"runtime"
++ 	"strings"
++ 
++@@ -67,9 +68,25 @@ func formatResumeCommand(dir, cmdline string) string {
++ 	return fmt.Sprintf("cd %s && %s", shellQuote(dir), cmdline)
++ }
++ 
+++// safeSessionIDPattern matches valid session ID characters: alphanumeric,
+++// hyphen, underscore, colon, at sign, period, and plus sign.
+++var safeSessionIDPattern = regexp.MustCompile("^[A-Za-z0-9._:@+-]+$")
+++
+++// validateSessionID returns an error if the session ID contains characters
+++// that could be interpreted as shell metacharacters or whitespace.
+++func validateSessionID(id string) error {
+++	if !safeSessionIDPattern.MatchString(id) {
+++		return fmt.Errorf("session ID contains invalid characters")
+++	}
+++	return nil
+++}
+++
++ // resumeCommand maps a session to (workdir, command). workdir is empty when
++ // the harness resumes globally or the original directory is unknown.
++ func resumeCommand(s model.Session) (string, string, error) {
+++	if err := validateSessionID(s.ID); err != nil {
+++		return "", "", fmt.Errorf("invalid session ID %q: %w", short(s.ID), err)
+++	}
++ 	if strings.HasPrefix(s.Project, "imported:") {
++ 		return "", "", fmt.Errorf("session %s was synced from another machine — resume it there", short(s.ID))
++ 	}

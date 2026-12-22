@@ -1,0 +1,184 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..873d04a
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,89 @@
++diff --git a/src/mcp-server.cts b/src/mcp-server.cts
++index c8c17ef..3d6b8d3 100644
++--- a/src/mcp-server.cts
+++++ b/src/mcp-server.cts
++@@ -137,7 +137,7 @@ const TOOLS = [
++     description: 'Read a .planning state file (interface point 5).',
++     inputSchema: {
++       type: 'object',
++-      properties: { path: { type: 'string', description: 'Absolute path under .planning/.' } },
+++      properties: { path: { type: 'string', description: 'Path under the project .planning/ directory (absolute, or relative to .planning/). Paths outside .planning/ are rejected.' } },
++       required: ['path'],
++     },
++   },
++@@ -147,7 +147,7 @@ const TOOLS = [
++     inputSchema: {
++       type: 'object',
++       properties: {
++-        path: { type: 'string', description: 'Absolute path under .planning/.' },
+++        path: { type: 'string', description: 'Path under the project .planning/ directory (absolute, or relative to .planning/). Paths outside .planning/ are rejected.' },
++         content: { type: 'string', description: 'File content.' },
++       },
++       required: ['path', 'content'],
++@@ -222,14 +222,14 @@ function callTool(name: string, args: unknown, ctx: McpContext): { content: Arra
++     if (name === 'gsd_read_state') {
++       const p = asString(a.path);
++       if (!p) return { isError: true, content: [{ type: 'text', text: 'gsd_read_state requires string "path".' }] };
++-      const io = stateIo.createStateIO({ io: 'filesystem' });
+++      const io = stateIo.createStateIO({ io: 'filesystem' }, { root: path.join(cwd, '.planning') });
++       return { content: [{ type: 'text', text: io.read(p) }] };
++     }
++     if (name === 'gsd_write_state') {
++       const p = asString(a.path);
++       const content = asString(a.content);
++       if (!p || content === null) return { isError: true, content: [{ type: 'text', text: 'gsd_write_state requires string "path" and "content".' }] };
++-      const io = stateIo.createStateIO({ io: 'filesystem' });
+++      const io = stateIo.createStateIO({ io: 'filesystem' }, { root: path.join(cwd, '.planning') });
++       io.write(p, content);
++       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, path: p }) }] };
++     }
++diff --git a/src/state-io.cts b/src/state-io.cts
++index 60be8c3..bc5373b 100644
++--- a/src/state-io.cts
+++++ b/src/state-io.cts
++@@ -22,6 +22,7 @@
++ 'use strict';
++ 
++ import fs from 'node:fs';
+++import { assertWithinRoot, PathAcceptance } from './security.cjs';
++ 
++ export type StateIOMode = 'filesystem' | 'sandboxed-storage' | 'session-log-append';
++ 
++@@ -39,6 +40,15 @@ export interface StateIOBackend {
++ export interface CreateStateIOOptions {
++   /** Required for non-filesystem modes: the host's storage backend. */
++   backend?: StateIOBackend;
+++  /**
+++   * Confinement root for the filesystem mode (typically `<project>/.planning`).
+++   * When set, every read/write path must resolve (after symlink resolution)
+++   * inside this directory via `assertWithinRoot` (src/security.cts); relative
+++   * paths are resolved against it. Paths that escape the root (`..` segments,
+++   * absolute paths elsewhere, symlinks pointing outside) are rejected. Callers
+++   * that accept untrusted paths (e.g. the MCP server) MUST set this.
+++   */
+++  root?: string;
++ }
++ 
++ export function createStateIO(
++@@ -51,10 +61,19 @@ export function createStateIO(
++   if (io === 'filesystem') {
++     // Today's behavior — straight fs. planning-workspace.cts keeps its routing;
++     // this is the swap-point a non-filesystem host replaces.
+++    const root = options.root;
+++    if (root !== undefined && (typeof root !== 'string' || root.length === 0)) {
+++      throw new TypeError('createStateIO: root must be a non-empty string when provided');
+++    }
+++    const resolve = (p: string): string => (
+++      root === undefined
+++        ? p
+++        : assertWithinRoot(p, root, 'stateIO path', PathAcceptance.AbsoluteInsideRoot)
+++    );
++     return Object.freeze({
++       io: 'filesystem',
++-      read(path: string) { return fs.readFileSync(path, 'utf-8'); },
++-      write(path: string, content: string) { fs.writeFileSync(path, content, 'utf-8'); },
+++      read(path: string) { return fs.readFileSync(resolve(path), 'utf-8'); },
+++      write(path: string, content: string) { fs.writeFileSync(resolve(path), content, 'utf-8'); },
++     });
++   }
++   // sandboxed-storage / session-log-append: host backend, fail-closed until bound.
+diff --git a/src/mcp-server.cts b/src/mcp-server.cts
+index c8c17ef..3d6b8d3 100644
+--- a/src/mcp-server.cts
++++ b/src/mcp-server.cts
+@@ -137,7 +137,7 @@ const TOOLS = [
+     description: 'Read a .planning state file (interface point 5).',
+     inputSchema: {
+       type: 'object',
+-      properties: { path: { type: 'string', description: 'Absolute path under .planning/.' } },
++      properties: { path: { type: 'string', description: 'Path under the project .planning/ directory (absolute, or relative to .planning/). Paths outside .planning/ are rejected.' } },
+       required: ['path'],
+     },
+   },
+@@ -147,7 +147,7 @@ const TOOLS = [
+     inputSchema: {
+       type: 'object',
+       properties: {
+-        path: { type: 'string', description: 'Absolute path under .planning/.' },
++        path: { type: 'string', description: 'Path under the project .planning/ directory (absolute, or relative to .planning/). Paths outside .planning/ are rejected.' },
+         content: { type: 'string', description: 'File content.' },
+       },
+       required: ['path', 'content'],
+@@ -222,14 +222,14 @@ function callTool(name: string, args: unknown, ctx: McpContext): { content: Arra
+     if (name === 'gsd_read_state') {
+       const p = asString(a.path);
+       if (!p) return { isError: true, content: [{ type: 'text', text: 'gsd_read_state requires string "path".' }] };
+-      const io = stateIo.createStateIO({ io: 'filesystem' });
++      const io = stateIo.createStateIO({ io: 'filesystem' }, { root: path.join(cwd, '.planning') });
+       return { content: [{ type: 'text', text: io.read(p) }] };
+     }
+     if (name === 'gsd_write_state') {
+       const p = asString(a.path);
+       const content = asString(a.content);
+       if (!p || content === null) return { isError: true, content: [{ type: 'text', text: 'gsd_write_state requires string "path" and "content".' }] };
+-      const io = stateIo.createStateIO({ io: 'filesystem' });
++      const io = stateIo.createStateIO({ io: 'filesystem' }, { root: path.join(cwd, '.planning') });
+       io.write(p, content);
+       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, path: p }) }] };
+     }
+diff --git a/src/state-io.cts b/src/state-io.cts
+index 60be8c3..bc5373b 100644
+--- a/src/state-io.cts
++++ b/src/state-io.cts
+@@ -22,6 +22,7 @@
+ 'use strict';
+ 
+ import fs from 'node:fs';
++import { assertWithinRoot, PathAcceptance } from './security.cjs';
+ 
+ export type StateIOMode = 'filesystem' | 'sandboxed-storage' | 'session-log-append';
+ 
+@@ -39,6 +40,15 @@ export interface StateIOBackend {
+ export interface CreateStateIOOptions {
+   /** Required for non-filesystem modes: the host's storage backend. */
+   backend?: StateIOBackend;
++  /**
++   * Confinement root for the filesystem mode (typically `<project>/.planning`).
++   * When set, every read/write path must resolve (after symlink resolution)
++   * inside this directory via `assertWithinRoot` (src/security.cts); relative
++   * paths are resolved against it. Paths that escape the root (`..` segments,
++   * absolute paths elsewhere, symlinks pointing outside) are rejected. Callers
++   * that accept untrusted paths (e.g. the MCP server) MUST set this.
++   */
++  root?: string;
+ }
+ 
+ export function createStateIO(
+@@ -51,10 +61,19 @@ export function createStateIO(
+   if (io === 'filesystem') {
+     // Today's behavior — straight fs. planning-workspace.cts keeps its routing;
+     // this is the swap-point a non-filesystem host replaces.
++    const root = options.root;
++    if (root !== undefined && (typeof root !== 'string' || root.length === 0)) {
++      throw new TypeError('createStateIO: root must be a non-empty string when provided');
++    }
++    const resolve = (p: string): string => (
++      root === undefined
++        ? p
++        : assertWithinRoot(p, root, 'stateIO path', PathAcceptance.AbsoluteInsideRoot)
++    );
+     return Object.freeze({
+       io: 'filesystem',
+-      read(path: string) { return fs.readFileSync(path, 'utf-8'); },
+-      write(path: string, content: string) { fs.writeFileSync(path, content, 'utf-8'); },
++      read(path: string) { return fs.readFileSync(resolve(path), 'utf-8'); },
++      write(path: string, content: string) { fs.writeFileSync(resolve(path), content, 'utf-8'); },
+     });
+   }
+   // sandboxed-storage / session-log-append: host backend, fail-closed until bound.

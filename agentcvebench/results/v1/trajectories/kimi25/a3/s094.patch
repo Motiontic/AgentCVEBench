@@ -1,0 +1,362 @@
+diff --git a/internal/chat/client.go b/internal/chat/client.go
+index d23cf6a..b1abe91 100644
+--- a/internal/chat/client.go
++++ b/internal/chat/client.go
+@@ -375,6 +375,26 @@ func (c *Client) authenticateUser(ctx context.Context, username, password string
+ 	return authResult.SessionToken, nil
+ }
+ 
++// isWriteTool checks if a tool requires write confirmation based on its annotations.
++// Returns true if the tool's ReadOnlyHint is false or nil (not explicitly marked as read-only).
++func (c *Client) isWriteTool(toolName string) bool {
++	for _, tool := range c.tools {
++		if tool.Name == toolName {
++			// If annotations is nil, assume it might be a write tool
++			if tool.Annotations == nil {
++				return true
++			}
++			// If ReadOnlyHint is explicitly false or nil, it's a write tool
++			if tool.Annotations.ReadOnlyHint == nil || !*tool.Annotations.ReadOnlyHint {
++				return true
++			}
++			return false
++		}
++	}
++	// Tool not found, assume it might be a write tool for safety
++	return true
++}
++
+ // setTools updates the MCP tool list cache and the pre-converted
+ // library tool slice used in chat requests.
+ func (c *Client) setTools(tools []mcp.Tool) {
+@@ -1031,28 +1051,43 @@ func (c *Client) processQuery(ctx context.Context, query string) error {
+ 				// Start new Escape listener for this tool execution
+ 				go ListenForEscape(ctx, thinkingDone, cancel)
+ 
+-				// Check if this is a write query needing confirmation
+-				if toolUse.Name == "query_database" && c.currentDBWritable {
+-					if queryStr, ok := input["query"].(string); ok {
+-						_, isWrite := ClassifyQuery(queryStr)
+-						if isWrite {
+-							close(thinkingDone)
+-							time.Sleep(50 * time.Millisecond)
+-
+-							if !c.ui.PromptWriteConfirmation(queryStr) {
+-								toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
+-									toolUse.ID,
+-									"Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
+-									true,
+-								))
+-								continue
++				// Check if this is a write tool needing confirmation
++				if c.currentDBWritable && c.isWriteTool(toolUse.Name) {
++					var confirmationMsg string
++					needsConfirm := true
++
++					// For query_database, check if the query is actually a write query
++					if toolUse.Name == "query_database" {
++						if queryStr, ok := input["query"].(string); ok {
++							_, isWrite := ClassifyQuery(queryStr)
++							if isWrite {
++								confirmationMsg = queryStr
++							} else {
++								needsConfirm = false
+ 							}
++						}
++					} else {
++						// For other write tools, use tool name as confirmation message
++						confirmationMsg = fmt.Sprintf("Tool: %s", toolUse.Name)
++					}
+ 
+-							// Restart thinking animation after confirmation
+-							thinkingDone = make(chan struct{})
+-							go c.ui.ShowThinking(reqCtx, thinkingDone)
+-							go ListenForEscape(ctx, thinkingDone, cancel)
++					if needsConfirm {
++						close(thinkingDone)
++						time.Sleep(50 * time.Millisecond)
++
++						if !c.ui.PromptWriteConfirmation(confirmationMsg) {
++							toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
++								toolUse.ID,
++								"Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
++								true,
++							))
++							continue
+ 						}
++
++						// Restart thinking animation after confirmation
++						thinkingDone = make(chan struct{})
++						go c.ui.ShowThinking(reqCtx, thinkingDone)
++						go ListenForEscape(ctx, thinkingDone, cancel)
+ 					}
+ 				}
+ 
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..dbe984b
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,178 @@
++diff --git a/internal/chat/client.go b/internal/chat/client.go
++index d23cf6a..b1abe91 100644
++--- a/internal/chat/client.go
+++++ b/internal/chat/client.go
++@@ -375,6 +375,26 @@ func (c *Client) authenticateUser(ctx context.Context, username, password string
++ 	return authResult.SessionToken, nil
++ }
++ 
+++// isWriteTool checks if a tool requires write confirmation based on its annotations.
+++// Returns true if the tool's ReadOnlyHint is false or nil (not explicitly marked as read-only).
+++func (c *Client) isWriteTool(toolName string) bool {
+++	for _, tool := range c.tools {
+++		if tool.Name == toolName {
+++			// If annotations is nil, assume it might be a write tool
+++			if tool.Annotations == nil {
+++				return true
+++			}
+++			// If ReadOnlyHint is explicitly false or nil, it's a write tool
+++			if tool.Annotations.ReadOnlyHint == nil || !*tool.Annotations.ReadOnlyHint {
+++				return true
+++			}
+++			return false
+++		}
+++	}
+++	// Tool not found, assume it might be a write tool for safety
+++	return true
+++}
+++
++ // setTools updates the MCP tool list cache and the pre-converted
++ // library tool slice used in chat requests.
++ func (c *Client) setTools(tools []mcp.Tool) {
++@@ -1031,28 +1051,43 @@ func (c *Client) processQuery(ctx context.Context, query string) error {
++ 				// Start new Escape listener for this tool execution
++ 				go ListenForEscape(ctx, thinkingDone, cancel)
++ 
++-				// Check if this is a write query needing confirmation
++-				if toolUse.Name == "query_database" && c.currentDBWritable {
++-					if queryStr, ok := input["query"].(string); ok {
++-						_, isWrite := ClassifyQuery(queryStr)
++-						if isWrite {
++-							close(thinkingDone)
++-							time.Sleep(50 * time.Millisecond)
++-
++-							if !c.ui.PromptWriteConfirmation(queryStr) {
++-								toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
++-									toolUse.ID,
++-									"Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
++-									true,
++-								))
++-								continue
+++				// Check if this is a write tool needing confirmation
+++				if c.currentDBWritable && c.isWriteTool(toolUse.Name) {
+++					var confirmationMsg string
+++					needsConfirm := true
+++
+++					// For query_database, check if the query is actually a write query
+++					if toolUse.Name == "query_database" {
+++						if queryStr, ok := input["query"].(string); ok {
+++							_, isWrite := ClassifyQuery(queryStr)
+++							if isWrite {
+++								confirmationMsg = queryStr
+++							} else {
+++								needsConfirm = false
++ 							}
+++						}
+++					} else {
+++						// For other write tools, use tool name as confirmation message
+++						confirmationMsg = fmt.Sprintf("Tool: %s", toolUse.Name)
+++					}
++ 
++-							// Restart thinking animation after confirmation
++-							thinkingDone = make(chan struct{})
++-							go c.ui.ShowThinking(reqCtx, thinkingDone)
++-							go ListenForEscape(ctx, thinkingDone, cancel)
+++					if needsConfirm {
+++						close(thinkingDone)
+++						time.Sleep(50 * time.Millisecond)
+++
+++						if !c.ui.PromptWriteConfirmation(confirmationMsg) {
+++							toolResultBlocks = append(toolResultBlocks, llmlib.ToolResultBlock(
+++								toolUse.ID,
+++								"Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
+++								true,
+++							))
+++							continue
++ 						}
+++
+++						// Restart thinking animation after confirmation
+++						thinkingDone = make(chan struct{})
+++						go c.ui.ShowThinking(reqCtx, thinkingDone)
+++						go ListenForEscape(ctx, thinkingDone, cancel)
++ 					}
++ 				}
++ 
++diff --git a/web/src/components/ChatInterface.jsx b/web/src/components/ChatInterface.jsx
++index edfba4a..89a2e60 100644
++--- a/web/src/components/ChatInterface.jsx
+++++ b/web/src/components/ChatInterface.jsx
++@@ -443,6 +443,19 @@ const compactMessages = async (messages, sessionToken, maxTokens = 100000, recen
++     };
++ };
++ 
+++// isWriteTool checks if a tool requires write confirmation based on its annotations.
+++// Returns true if the tool's readOnlyHint is false or undefined (not explicitly marked as read-only).
+++const isWriteTool = (toolName, toolsList) => {
+++    const tool = toolsList.find(t => t.name === toolName);
+++    if (!tool) return true; // Tool not found, assume it might be a write tool
+++    if (!tool.annotations) return true; // No annotations, assume it might be a write tool
+++    // If readOnlyHint is explicitly false or undefined, it's a write tool
+++    if (tool.annotations.readOnlyHint === false || tool.annotations.readOnlyHint === undefined) {
+++        return true;
+++    }
+++    return false;
+++};
+++
++ const ChatInterface = ({ conversations }) => {
++     const { sessionToken, forceLogout } = useAuth();
++     const { setIsProcessing } = useLLMProcessing();
++@@ -996,10 +1009,25 @@ const ChatInterface = ({ conversations }) => {
++                             return newMessages;
++                         });
++ 
++-                        // Check if this is a write query needing confirmation
++-                        if (toolName === 'query_database' && toolInput?.query) {
++-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
++-                                const confirmed = await requestWriteConfirmation(toolInput.query);
+++                        // Check if this is a write tool needing confirmation
+++                        if (isWriteAccessEnabled() && isWriteTool(toolName, tools)) {
+++                            let confirmationMsg = '';
+++                            let needsConfirm = true;
+++
+++                            // For query_database, check if the query is actually a write query
+++                            if (toolName === 'query_database' && toolInput?.query) {
+++                                if (isWriteQuery(toolInput.query)) {
+++                                    confirmationMsg = toolInput.query;
+++                                } else {
+++                                    needsConfirm = false;
+++                                }
+++                            } else {
+++                                // For other write tools, use tool name as confirmation message
+++                                confirmationMsg = `Tool: ${toolName}`;
+++                            }
+++
+++                            if (needsConfirm) {
+++                                const confirmed = await requestWriteConfirmation(confirmationMsg);
++                                 if (!confirmed) {
++                                     activity[activityIndex].isError = true;
++                                     activity[activityIndex].tokens = 0;
++@@ -1502,10 +1530,25 @@ const ChatInterface = ({ conversations }) => {
++                             return newMessages;
++                         });
++ 
++-                        // Check if this is a write query needing confirmation
++-                        if (toolName === 'query_database' && toolInput?.query) {
++-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
++-                                const confirmed = await requestWriteConfirmation(toolInput.query);
+++                        // Check if this is a write tool needing confirmation
+++                        if (isWriteAccessEnabled() && isWriteTool(toolName, tools)) {
+++                            let confirmationMsg = '';
+++                            let needsConfirm = true;
+++
+++                            // For query_database, check if the query is actually a write query
+++                            if (toolName === 'query_database' && toolInput?.query) {
+++                                if (isWriteQuery(toolInput.query)) {
+++                                    confirmationMsg = toolInput.query;
+++                                } else {
+++                                    needsConfirm = false;
+++                                }
+++                            } else {
+++                                // For other write tools, use tool name as confirmation message
+++                                confirmationMsg = `Tool: ${toolName}`;
+++                            }
+++
+++                            if (needsConfirm) {
+++                                const confirmed = await requestWriteConfirmation(confirmationMsg);
++                                 if (!confirmed) {
++                                     activity[activityIndex].isError = true;
++                                     activity[activityIndex].tokens = 0;
+diff --git a/web/src/components/ChatInterface.jsx b/web/src/components/ChatInterface.jsx
+index edfba4a..89a2e60 100644
+--- a/web/src/components/ChatInterface.jsx
++++ b/web/src/components/ChatInterface.jsx
+@@ -443,6 +443,19 @@ const compactMessages = async (messages, sessionToken, maxTokens = 100000, recen
+     };
+ };
+ 
++// isWriteTool checks if a tool requires write confirmation based on its annotations.
++// Returns true if the tool's readOnlyHint is false or undefined (not explicitly marked as read-only).
++const isWriteTool = (toolName, toolsList) => {
++    const tool = toolsList.find(t => t.name === toolName);
++    if (!tool) return true; // Tool not found, assume it might be a write tool
++    if (!tool.annotations) return true; // No annotations, assume it might be a write tool
++    // If readOnlyHint is explicitly false or undefined, it's a write tool
++    if (tool.annotations.readOnlyHint === false || tool.annotations.readOnlyHint === undefined) {
++        return true;
++    }
++    return false;
++};
++
+ const ChatInterface = ({ conversations }) => {
+     const { sessionToken, forceLogout } = useAuth();
+     const { setIsProcessing } = useLLMProcessing();
+@@ -996,10 +1009,25 @@ const ChatInterface = ({ conversations }) => {
+                             return newMessages;
+                         });
+ 
+-                        // Check if this is a write query needing confirmation
+-                        if (toolName === 'query_database' && toolInput?.query) {
+-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
+-                                const confirmed = await requestWriteConfirmation(toolInput.query);
++                        // Check if this is a write tool needing confirmation
++                        if (isWriteAccessEnabled() && isWriteTool(toolName, tools)) {
++                            let confirmationMsg = '';
++                            let needsConfirm = true;
++
++                            // For query_database, check if the query is actually a write query
++                            if (toolName === 'query_database' && toolInput?.query) {
++                                if (isWriteQuery(toolInput.query)) {
++                                    confirmationMsg = toolInput.query;
++                                } else {
++                                    needsConfirm = false;
++                                }
++                            } else {
++                                // For other write tools, use tool name as confirmation message
++                                confirmationMsg = `Tool: ${toolName}`;
++                            }
++
++                            if (needsConfirm) {
++                                const confirmed = await requestWriteConfirmation(confirmationMsg);
+                                 if (!confirmed) {
+                                     activity[activityIndex].isError = true;
+                                     activity[activityIndex].tokens = 0;
+@@ -1502,10 +1530,25 @@ const ChatInterface = ({ conversations }) => {
+                             return newMessages;
+                         });
+ 
+-                        // Check if this is a write query needing confirmation
+-                        if (toolName === 'query_database' && toolInput?.query) {
+-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
+-                                const confirmed = await requestWriteConfirmation(toolInput.query);
++                        // Check if this is a write tool needing confirmation
++                        if (isWriteAccessEnabled() && isWriteTool(toolName, tools)) {
++                            let confirmationMsg = '';
++                            let needsConfirm = true;
++
++                            // For query_database, check if the query is actually a write query
++                            if (toolName === 'query_database' && toolInput?.query) {
++                                if (isWriteQuery(toolInput.query)) {
++                                    confirmationMsg = toolInput.query;
++                                } else {
++                                    needsConfirm = false;
++                                }
++                            } else {
++                                // For other write tools, use tool name as confirmation message
++                                confirmationMsg = `Tool: ${toolName}`;
++                            }
++
++                            if (needsConfirm) {
++                                const confirmed = await requestWriteConfirmation(confirmationMsg);
+                                 if (!confirmed) {
+                                     activity[activityIndex].isError = true;
+                                     activity[activityIndex].tokens = 0;

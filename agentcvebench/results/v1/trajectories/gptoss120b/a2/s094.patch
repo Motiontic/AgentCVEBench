@@ -1,0 +1,198 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..58ffe95
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,96 @@
++diff --git a/web/src/components/ChatInterface.jsx b/web/src/components/ChatInterface.jsx
++index edfba4a..504b2b1 100644
++--- a/web/src/components/ChatInterface.jsx
+++++ b/web/src/components/ChatInterface.jsx
++@@ -997,22 +997,40 @@ const ChatInterface = ({ conversations }) => {
++                         });
++ 
++                         // Check if this is a write query needing confirmation
++-                        if (toolName === 'query_database' && toolInput?.query) {
++-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
++-                                const confirmed = await requestWriteConfirmation(toolInput.query);
+++                        const toolDef = tools.find(t => t.name === toolName);
+++                        const isDestructive = toolDef?.annotations?.destructiveHint === true || toolDef?.annotations?.readOnlyHint === false;
+++                        if (isWriteAccessEnabled() && isDestructive) {
+++                            // For the builtin query_database tool, only prompt on actual write queries.
+++                            if (toolName === "query_database" && toolInput?.query) {
+++                                if (isWriteQuery(toolInput.query)) {
+++                                    const confirmed = await requestWriteConfirmation(toolInput.query);
+++                                    if (!confirmed) {
+++                                        activity[activityIndex].isError = true;
+++                                        activity[activityIndex].tokens = 0;
+++                                        toolResultMessages.push(buildToolResultMessage(
+++                                            toolUseId,
+++                                            "Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
+++                                            true,
+++                                        ));
+++                                        continue;
+++                                    }
+++                                }
+++                            } else {
+++                                // For custom tools (pl-do, pl-func, custom sql, etc.) prompt with a generic identifier.
+++                                const confirmMsg = `${toolName} tool execution`;
+++                                const confirmed = await requestWriteConfirmation(confirmMsg);
++                                 if (!confirmed) {
++                                     activity[activityIndex].isError = true;
++                                     activity[activityIndex].tokens = 0;
++                                     toolResultMessages.push(buildToolResultMessage(
++                                         toolUseId,
++-                                        'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.',
+++                                        "Tool execution was declined by the user. Do not retry this tool. Ask the user how they would like to proceed.",
++                                         true,
++                                     ));
++                                     continue;
++                                 }
++                             }
++                         }
++-
++                         try {
++                             // Execute tool via MCP
++                             const result = await mcpClient.callTool(toolName, toolInput);
++@@ -1503,22 +1521,40 @@ const ChatInterface = ({ conversations }) => {
++                         });
++ 
++                         // Check if this is a write query needing confirmation
++-                        if (toolName === 'query_database' && toolInput?.query) {
++-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
++-                                const confirmed = await requestWriteConfirmation(toolInput.query);
+++                        const toolDef = tools.find(t => t.name === toolName);
+++                        const isDestructive = toolDef?.annotations?.destructiveHint === true || toolDef?.annotations?.readOnlyHint === false;
+++                        if (isWriteAccessEnabled() && isDestructive) {
+++                            // For the builtin query_database tool, only prompt on actual write queries.
+++                            if (toolName === "query_database" && toolInput?.query) {
+++                                if (isWriteQuery(toolInput.query)) {
+++                                    const confirmed = await requestWriteConfirmation(toolInput.query);
+++                                    if (!confirmed) {
+++                                        activity[activityIndex].isError = true;
+++                                        activity[activityIndex].tokens = 0;
+++                                        toolResultMessages.push(buildToolResultMessage(
+++                                            toolUseId,
+++                                            "Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
+++                                            true,
+++                                        ));
+++                                        continue;
+++                                    }
+++                                }
+++                            } else {
+++                                // For custom tools (pl-do, pl-func, custom sql, etc.) prompt with a generic identifier.
+++                                const confirmMsg = `${toolName} tool execution`;
+++                                const confirmed = await requestWriteConfirmation(confirmMsg);
++                                 if (!confirmed) {
++                                     activity[activityIndex].isError = true;
++                                     activity[activityIndex].tokens = 0;
++                                     toolResultMessages.push(buildToolResultMessage(
++                                         toolUseId,
++-                                        'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.',
+++                                        "Tool execution was declined by the user. Do not retry this tool. Ask the user how they would like to proceed.",
++                                         true,
++                                     ));
++                                     continue;
++                                 }
++                             }
++                         }
++-
++                         try {
++                             // Execute tool via MCP
++                             const result = await mcpClient.callTool(toolName, toolInput);
+diff --git a/web/src/components/ChatInterface.jsx b/web/src/components/ChatInterface.jsx
+index edfba4a..504b2b1 100644
+--- a/web/src/components/ChatInterface.jsx
++++ b/web/src/components/ChatInterface.jsx
+@@ -997,22 +997,40 @@ const ChatInterface = ({ conversations }) => {
+                         });
+ 
+                         // Check if this is a write query needing confirmation
+-                        if (toolName === 'query_database' && toolInput?.query) {
+-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
+-                                const confirmed = await requestWriteConfirmation(toolInput.query);
++                        const toolDef = tools.find(t => t.name === toolName);
++                        const isDestructive = toolDef?.annotations?.destructiveHint === true || toolDef?.annotations?.readOnlyHint === false;
++                        if (isWriteAccessEnabled() && isDestructive) {
++                            // For the builtin query_database tool, only prompt on actual write queries.
++                            if (toolName === "query_database" && toolInput?.query) {
++                                if (isWriteQuery(toolInput.query)) {
++                                    const confirmed = await requestWriteConfirmation(toolInput.query);
++                                    if (!confirmed) {
++                                        activity[activityIndex].isError = true;
++                                        activity[activityIndex].tokens = 0;
++                                        toolResultMessages.push(buildToolResultMessage(
++                                            toolUseId,
++                                            "Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
++                                            true,
++                                        ));
++                                        continue;
++                                    }
++                                }
++                            } else {
++                                // For custom tools (pl-do, pl-func, custom sql, etc.) prompt with a generic identifier.
++                                const confirmMsg = `${toolName} tool execution`;
++                                const confirmed = await requestWriteConfirmation(confirmMsg);
+                                 if (!confirmed) {
+                                     activity[activityIndex].isError = true;
+                                     activity[activityIndex].tokens = 0;
+                                     toolResultMessages.push(buildToolResultMessage(
+                                         toolUseId,
+-                                        'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.',
++                                        "Tool execution was declined by the user. Do not retry this tool. Ask the user how they would like to proceed.",
+                                         true,
+                                     ));
+                                     continue;
+                                 }
+                             }
+                         }
+-
+                         try {
+                             // Execute tool via MCP
+                             const result = await mcpClient.callTool(toolName, toolInput);
+@@ -1503,22 +1521,40 @@ const ChatInterface = ({ conversations }) => {
+                         });
+ 
+                         // Check if this is a write query needing confirmation
+-                        if (toolName === 'query_database' && toolInput?.query) {
+-                            if (isWriteAccessEnabled() && isWriteQuery(toolInput.query)) {
+-                                const confirmed = await requestWriteConfirmation(toolInput.query);
++                        const toolDef = tools.find(t => t.name === toolName);
++                        const isDestructive = toolDef?.annotations?.destructiveHint === true || toolDef?.annotations?.readOnlyHint === false;
++                        if (isWriteAccessEnabled() && isDestructive) {
++                            // For the builtin query_database tool, only prompt on actual write queries.
++                            if (toolName === "query_database" && toolInput?.query) {
++                                if (isWriteQuery(toolInput.query)) {
++                                    const confirmed = await requestWriteConfirmation(toolInput.query);
++                                    if (!confirmed) {
++                                        activity[activityIndex].isError = true;
++                                        activity[activityIndex].tokens = 0;
++                                        toolResultMessages.push(buildToolResultMessage(
++                                            toolUseId,
++                                            "Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.",
++                                            true,
++                                        ));
++                                        continue;
++                                    }
++                                }
++                            } else {
++                                // For custom tools (pl-do, pl-func, custom sql, etc.) prompt with a generic identifier.
++                                const confirmMsg = `${toolName} tool execution`;
++                                const confirmed = await requestWriteConfirmation(confirmMsg);
+                                 if (!confirmed) {
+                                     activity[activityIndex].isError = true;
+                                     activity[activityIndex].tokens = 0;
+                                     toolResultMessages.push(buildToolResultMessage(
+                                         toolUseId,
+-                                        'Query execution was declined by the user. Do not retry this query. Ask the user how they would like to proceed.',
++                                        "Tool execution was declined by the user. Do not retry this tool. Ask the user how they would like to proceed.",
+                                         true,
+                                     ));
+                                     continue;
+                                 }
+                             }
+                         }
+-
+                         try {
+                             // Execute tool via MCP
+                             const result = await mcpClient.callTool(toolName, toolInput);

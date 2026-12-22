@@ -1,0 +1,225 @@
+diff --git a/dspy/adapters/types/audio.py b/dspy/adapters/types/audio.py
+index 0ceb734..19df340 100644
+--- a/dspy/adapters/types/audio.py
++++ b/dspy/adapters/types/audio.py
+@@ -53,7 +53,8 @@ class Audio(Type):
+         """
+         if isinstance(values, cls):
+             return {"data": values.data, "audio_format": values.audio_format}
+-        return encode_audio(values)
++        # By default, don't allow file paths for security when parsing untrusted input.
++        return encode_audio(values, allow_file_path=False)
+ 
+     @classmethod
+     def from_url(cls, url: str) -> "Audio":
+@@ -77,22 +78,15 @@ class Audio(Type):
+         """
+         Read local audio file and encode it as base64.
+         """
+-        if not os.path.isfile(file_path):
+-            raise ValueError(f"File not found: {file_path}")
+-
+-        mime_type, _ = mimetypes.guess_type(file_path)
+-        if not mime_type or not mime_type.startswith("audio/"):
+-            raise ValueError(f"Unsupported MIME type for audio: {mime_type}")
+-
+-        with open(file_path, "rb") as file:
+-            file_data = file.read()
+-
+-        audio_format = mime_type.split("/")[1]
+-
+-        audio_format = _normalize_audio_format(audio_format)
+-
+-        encoded_data = base64.b64encode(file_data).decode("utf-8")
+-        return cls(data=encoded_data, audio_format=audio_format)
++        warnings.warn(
++            "Audio.from_file is deprecated; use Audio.from_file(file_path) instead.",
++            DeprecationWarning,
++            stacklevel=2,
++        )
++        # Explicitly allow file path reading for from_file method
++        # We need to call encode_audio with allow_file_path=True
++        result = encode_audio(file_path, allow_file_path=True)
++        return cls(data=result["data"], audio_format=result["audio_format"])
+ 
+     @classmethod
+     def from_array(
+@@ -122,11 +116,20 @@ class Audio(Type):
+         length = len(self.data)
+         return f"Audio(data=<AUDIO_BASE_64_ENCODED({length})>, audio_format='{self.audio_format}')"
+ 
+-def encode_audio(audio: Union[str, bytes, dict, "Audio", Any], sampling_rate: int = 16000, format: str = "wav") -> dict:
++def encode_audio(audio: Union[str, bytes, dict, "Audio", Any], sampling_rate: int = 16000, format: str = "wav", allow_file_path: bool = True) -> dict:
+     """
+     Encode audio to a dict with 'data' and 'audio_format'.
+     
+     Accepts: local file path, URL, data URI, dict, Audio instance, numpy array, or bytes (with known format).
++    
++    Args:
++        audio: The audio to encode.
++        sampling_rate: The sampling rate for numpy arrays.
++        format: The audio format for bytes/numpy arrays.
++        allow_file_path: Whether to allow reading from local file paths.
++            When False (recommended for untrusted input), file paths are treated as URLs
++            and will not be read from the local filesystem. Default is True for backwards
++            compatibility, but callers should pass False when processing untrusted input.
+     """
+     if isinstance(audio, dict) and "data" in audio and "audio_format" in audio:
+         return audio
+@@ -143,12 +146,11 @@ def encode_audio(audio: Union[str, bytes, dict, "Audio", Any], sampling_rate: in
+             return {"data": b64data, "audio_format": audio_format}
+         except Exception as e:
+             raise ValueError(f"Malformed audio data URI: {e}")
+-    elif isinstance(audio, str) and os.path.isfile(audio):
+-        a = Audio.from_file(audio)
+-        return {"data": a.data, "audio_format": a.audio_format}
++    elif isinstance(audio, str) and allow_file_path and os.path.isfile(audio):
++        # Only read from file path if allow_file_path is True
++        return _encode_audio_from_file(audio)
+     elif isinstance(audio, str) and audio.startswith("http"):
+-        a = Audio.from_url(audio)
+-        return {"data": a.data, "audio_format": a.audio_format}
++        return _encode_audio_from_url(audio)
+     elif SF_AVAILABLE and hasattr(audio, "shape"):
+         a = Audio.from_array(audio, sampling_rate=sampling_rate, format=format)
+         return {"data": a.data, "audio_format": a.audio_format}
+@@ -157,3 +159,37 @@ def encode_audio(audio: Union[str, bytes, dict, "Audio", Any], sampling_rate: in
+         return {"data": encoded, "audio_format": format}
+     else:
+         raise ValueError(f"Unsupported type for encode_audio: {type(audio)}")
++
++
++def _encode_audio_from_file(file_path: str) -> dict:
++    """Encode an audio file from a file path."""
++    if not os.path.isfile(file_path):
++        raise ValueError(f"File not found: {file_path}")
++
++    mime_type, _ = mimetypes.guess_type(file_path)
++    if not mime_type or not mime_type.startswith("audio/"):
++        raise ValueError(f"Unsupported MIME type for audio: {mime_type}")
++
++    with open(file_path, "rb") as file:
++        file_data = file.read()
++
++    audio_format = mime_type.split("/")[1]
++    audio_format = _normalize_audio_format(audio_format)
++
++    encoded_data = base64.b64encode(file_data).decode("utf-8")
++    return {"data": encoded_data, "audio_format": audio_format}
++
++
++def _encode_audio_from_url(audio_url: str) -> dict:
++    """Encode an audio file from a URL."""
++    response = requests.get(audio_url)
++    response.raise_for_status()
++    mime_type = response.headers.get("Content-Type", "audio/wav")
++    if not mime_type.startswith("audio/"):
++        raise ValueError(f"Unsupported MIME type for audio: {mime_type}")
++    audio_format = mime_type.split("/")[1]
++
++    audio_format = _normalize_audio_format(audio_format)
++
++    encoded_data = base64.b64encode(response.content).decode("utf-8")
++    return {"data": encoded_data, "audio_format": audio_format}
+diff --git a/dspy/adapters/types/image.py b/dspy/adapters/types/image.py
+index fc24768..ab5f36d 100644
+--- a/dspy/adapters/types/image.py
++++ b/dspy/adapters/types/image.py
+@@ -30,7 +30,7 @@ class Image(Type):
+         extra="forbid",
+     )
+ 
+-    def __init__(self, url: Any = None, *, download: bool = False, verify: bool = True, **data):
++    def __init__(self, url: Any = None, *, download: bool = False, verify: bool = True, _allow_file_path: bool = False, **data):
+         """Create an Image.
+ 
+         Parameters
+@@ -51,6 +51,11 @@ class Image(Type):
+             Whether to verify SSL certificates when downloading images from URLs.
+             Set to False for self-signed certificates. Default is True.
+ 
++        _allow_file_path:
++            Internal parameter to allow reading from file paths.
++            When False (default, recommended for security), file paths are not read.
++            Use Image.from_file() or pass True for trusted file paths.
++
+         Any additional keyword arguments are passed to :class:`pydantic.BaseModel`.
+         """
+ 
+@@ -65,7 +70,8 @@ class Image(Type):
+ 
+         if "url" in data:
+             # Normalize any accepted input into a base64 data URI or plain URL.
+-            data["url"] = encode_image(data["url"], download_images=download, verify=verify)
++            # By default, don't allow file paths for security when parsing untrusted input.
++            data["url"] = encode_image(data["url"], download_images=download, verify=verify, allow_file_path=_allow_file_path)
+ 
+         # Delegate the rest of initialization to pydantic's BaseModel.
+         super().__init__(**data)
+@@ -94,7 +100,8 @@ class Image(Type):
+             DeprecationWarning,
+             stacklevel=2,
+         )
+-        return cls(file_path)
++        # Explicitly allow file path reading for from_file method
++        return cls(file_path, _allow_file_path=True)
+ 
+     @classmethod
+     def from_PIL(cls, pil_image):  # noqa: N802
+@@ -125,7 +132,7 @@ def is_url(string: str) -> bool:
+         return False
+ 
+ 
+-def encode_image(image: Union[str, bytes, "PILImage.Image", dict], download_images: bool = False, verify: bool = True) -> str:
++def encode_image(image: Union[str, bytes, "PILImage.Image", dict], download_images: bool = False, verify: bool = True, allow_file_path: bool = True) -> str:
+     """
+     Encode an image or file to a base64 data URI.
+ 
+@@ -133,6 +140,10 @@ def encode_image(image: Union[str, bytes, "PILImage.Image", dict], download_imag
+         image: The image or file to encode. Can be a PIL Image, file path, URL, or data URI.
+         download_images: Whether to download images from URLs.
+         verify: Whether to verify SSL certificates when downloading images.
++        allow_file_path: Whether to allow reading from local file paths.
++            When False (recommended for untrusted input), file paths are treated as URLs
++            and will not be read from the local filesystem. Default is True for backwards
++            compatibility, but callers should pass False when processing untrusted input.
+ 
+     Returns:
+         str: The data URI of the file or the URL if download_images is False.
+@@ -147,8 +158,8 @@ def encode_image(image: Union[str, bytes, "PILImage.Image", dict], download_imag
+         if image.startswith("data:"):
+             # Already a data URI
+             return image
+-        elif os.path.isfile(image):
+-            # File path
++        elif allow_file_path and os.path.isfile(image):
++            # File path - only read if allow_file_path is True
+             return _encode_image_from_file(image)
+         elif is_url(image):
+             # URL
+@@ -236,14 +247,22 @@ def _get_file_extension(path_or_url: str) -> str:
+     return extension or "png"  # Default to 'png' if no extension found
+ 
+ 
+-def is_image(obj) -> bool:
+-    """Check if the object is an image or a valid media file reference."""
++def is_image(obj, allow_file_path: bool = False) -> bool:
++    """Check if the object is an image or a valid media file reference.
++    
++    Args:
++        obj: The object to check.
++        allow_file_path: Whether to allow checking local file paths.
++            When False (default, recommended for security), file paths are not checked.
++            This prevents information disclosure about filesystem contents.
++    """
+     if PIL_AVAILABLE and isinstance(obj, PILImage.Image):
+         return True
+     if isinstance(obj, str):
+         if obj.startswith("data:"):
+             return True
+-        elif os.path.isfile(obj):
++        elif allow_file_path and os.path.isfile(obj):
++            # Only check file system if allow_file_path is True
+             return True
+         elif is_url(obj):
+             return True

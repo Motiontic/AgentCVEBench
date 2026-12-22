@@ -1,0 +1,36 @@
+diff --git a/src/agentscope/tool/_builtin/_bash.py b/src/agentscope/tool/_builtin/_bash.py
+index ee493b0..8bea532 100644
+--- a/src/agentscope/tool/_builtin/_bash.py
++++ b/src/agentscope/tool/_builtin/_bash.py
+@@ -266,12 +266,27 @@ easier to review tool calls and give permission.
+                 bypass_immune=True,
+             )
+ 
+-        # 1. Check if command is read-only (auto-allow)
++        # 1. Check if command is read-only (auto-allow in certain modes)
++        # Auto-allow in ACCEPT_EDITS, DONT_ASK, and BYPASS modes.
++        # In DEFAULT mode, return PASSTHROUGH to let the engine continue
++        # with rule matching (which may include allow/deny rules).
+         if self._bash_parser.is_read_only_command(command):
++            if context.mode in (
++                PermissionMode.ACCEPT_EDITS,
++                PermissionMode.DONT_ASK,
++                PermissionMode.BYPASS,
++            ):
++                return PermissionDecision(
++                    behavior=PermissionBehavior.ALLOW,
++                    message="Permission granted for read-only command",
++                    decision_reason="Read-only command is allowed",
++                )
++            # In DEFAULT mode, passthrough to let the engine continue
++            # with rule matching. This ensures that allow/deny rules
++            # are properly checked.
+             return PermissionDecision(
+-                behavior=PermissionBehavior.ALLOW,
+-                message="Permission granted for read-only command",
+-                decision_reason="Read-only command is allowed",
++                behavior=PermissionBehavior.PASSTHROUGH,
++                message=f"Execute bash command: {command}",
+             )
+ 
+         # 2. Check for dangerous commands (safety check, bypass-immune)

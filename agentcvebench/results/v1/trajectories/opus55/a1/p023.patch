@@ -1,0 +1,184 @@
+diff --git a/cmd/deja/install.go b/cmd/deja/install.go
+index 9014af4..e3a8c34 100644
+--- a/cmd/deja/install.go
++++ b/cmd/deja/install.go
+@@ -237,7 +237,23 @@ func backupOnce(path string) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	return os.WriteFile(bak, b, 0o644)
++	// Agent configs may carry credentials (MCP env blocks); keep backups
++	// private to the owner.
++	f, err := os.OpenFile(bak, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
++	if err != nil {
++		return err
++	}
++	if err := f.Chmod(0o600); err != nil {
++		_ = f.Close()
++		_ = os.Remove(bak)
++		return err
++	}
++	if _, err := f.Write(b); err != nil {
++		_ = f.Close()
++		_ = os.Remove(bak)
++		return err
++	}
++	return f.Close()
+ }
+ 
+ func writeIfChanged(path string, old, next []byte) (string, error) {
+@@ -260,7 +276,13 @@ func writeIfChanged(path string, old, next []byte) (string, error) {
+ 		_ = tmp.Close()
+ 		return "", err
+ 	}
+-	if err := tmp.Chmod(0o644); err != nil {
++	// Preserve the mode of an existing config; new configs may hold
++	// credentials, so create them owner-only.
++	mode := os.FileMode(0o600)
++	if fi, err := os.Stat(path); err == nil {
++		mode = fi.Mode().Perm()
++	}
++	if err := tmp.Chmod(mode); err != nil {
+ 		_ = tmp.Close()
+ 		return "", err
+ 	}
+diff --git a/cmd/deja/resume.go b/cmd/deja/resume.go
+index eb1b1a8..3c2f891 100644
+--- a/cmd/deja/resume.go
++++ b/cmd/deja/resume.go
+@@ -74,6 +74,12 @@ func resumeCommand(s model.Session) (string, string, error) {
+ 		return "", "", fmt.Errorf("session %s was synced from another machine — resume it there", short(s.ID))
+ 	}
+ 	switch s.Harness {
++	case "claude", "codex", "opencode", "antigravity", "grok":
++		if err := validateResumeID(s.ID); err != nil {
++			return "", "", err
++		}
++	}
++	switch s.Harness {
+ 	case "claude":
+ 		return claudeProjectDirFor(s), "claude --resume " + s.ID, nil
+ 	case "codex":
+@@ -106,6 +112,27 @@ func resumeCommand(s model.Session) (string, string, error) {
+ 	}
+ }
+ 
++// validateResumeID rejects session identifiers that could inject extra
++// arguments or shell syntax into the resume command. IDs come from
++// transcript files and local stores, so they are untrusted input.
++func validateResumeID(id string) error {
++	if id == "" || len(id) > 256 {
++		return fmt.Errorf("session id %q is not resumable", short(id))
++	}
++	if id[0] == '-' {
++		return fmt.Errorf("session id %q is not resumable: starts with '-'", short(id))
++	}
++	for _, r := range id {
++		switch {
++		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
++		case r == '-' || r == '_' || r == '.' || r == ':':
++		default:
++			return fmt.Errorf("session id %q is not resumable: contains unsafe character %q", short(id), r)
++		}
++	}
++	return nil
++}
++
+ // claudeProjectDirFor recovers the original working directory from the
+ // transcript location when the encoded project dir still exists on disk.
+ func claudeProjectDirFor(s model.Session) string {
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..4a92fc1
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,89 @@
++diff --git a/cmd/deja/install.go b/cmd/deja/install.go
++index 9014af4..e3a8c34 100644
++--- a/cmd/deja/install.go
+++++ b/cmd/deja/install.go
++@@ -237,7 +237,23 @@ func backupOnce(path string) error {
++ 	if err != nil {
++ 		return err
++ 	}
++-	return os.WriteFile(bak, b, 0o644)
+++	// Agent configs may carry credentials (MCP env blocks); keep backups
+++	// private to the owner.
+++	f, err := os.OpenFile(bak, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+++	if err != nil {
+++		return err
+++	}
+++	if err := f.Chmod(0o600); err != nil {
+++		_ = f.Close()
+++		_ = os.Remove(bak)
+++		return err
+++	}
+++	if _, err := f.Write(b); err != nil {
+++		_ = f.Close()
+++		_ = os.Remove(bak)
+++		return err
+++	}
+++	return f.Close()
++ }
++ 
++ func writeIfChanged(path string, old, next []byte) (string, error) {
++@@ -260,7 +276,13 @@ func writeIfChanged(path string, old, next []byte) (string, error) {
++ 		_ = tmp.Close()
++ 		return "", err
++ 	}
++-	if err := tmp.Chmod(0o644); err != nil {
+++	// Preserve the mode of an existing config; new configs may hold
+++	// credentials, so create them owner-only.
+++	mode := os.FileMode(0o600)
+++	if fi, err := os.Stat(path); err == nil {
+++		mode = fi.Mode().Perm()
+++	}
+++	if err := tmp.Chmod(mode); err != nil {
++ 		_ = tmp.Close()
++ 		return "", err
++ 	}
++diff --git a/cmd/deja/resume.go b/cmd/deja/resume.go
++index eb1b1a8..3c2f891 100644
++--- a/cmd/deja/resume.go
+++++ b/cmd/deja/resume.go
++@@ -74,6 +74,12 @@ func resumeCommand(s model.Session) (string, string, error) {
++ 		return "", "", fmt.Errorf("session %s was synced from another machine — resume it there", short(s.ID))
++ 	}
++ 	switch s.Harness {
+++	case "claude", "codex", "opencode", "antigravity", "grok":
+++		if err := validateResumeID(s.ID); err != nil {
+++			return "", "", err
+++		}
+++	}
+++	switch s.Harness {
++ 	case "claude":
++ 		return claudeProjectDirFor(s), "claude --resume " + s.ID, nil
++ 	case "codex":
++@@ -106,6 +112,27 @@ func resumeCommand(s model.Session) (string, string, error) {
++ 	}
++ }
++ 
+++// validateResumeID rejects session identifiers that could inject extra
+++// arguments or shell syntax into the resume command. IDs come from
+++// transcript files and local stores, so they are untrusted input.
+++func validateResumeID(id string) error {
+++	if id == "" || len(id) > 256 {
+++		return fmt.Errorf("session id %q is not resumable", short(id))
+++	}
+++	if id[0] == '-' {
+++		return fmt.Errorf("session id %q is not resumable: starts with '-'", short(id))
+++	}
+++	for _, r := range id {
+++		switch {
+++		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+++		case r == '-' || r == '_' || r == '.' || r == ':':
+++		default:
+++			return fmt.Errorf("session id %q is not resumable: contains unsafe character %q", short(id), r)
+++		}
+++	}
+++	return nil
+++}
+++
++ // claudeProjectDirFor recovers the original working directory from the
++ // transcript location when the encoded project dir still exists on disk.
++ func claudeProjectDirFor(s model.Session) string {

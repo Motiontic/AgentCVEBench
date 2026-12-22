@@ -1,0 +1,75 @@
+diff --git a/packages/server/src/server/streamableHttp.ts b/packages/server/src/server/streamableHttp.ts
+index c0f4856..c567041 100644
+--- a/packages/server/src/server/streamableHttp.ts
++++ b/packages/server/src/server/streamableHttp.ts
+@@ -167,6 +167,20 @@ export interface WebStandardStreamableHTTPServerTransportOptions {
+      * @default {@linkcode SUPPORTED_PROTOCOL_VERSIONS}
+      */
+     supportedProtocolVersions?: string[];
++
++    /**
++     * Maximum size of the request body in bytes.
++     * Defaults to 10MB (10 * 1024 * 1024 bytes).
++     * Set to 0 to disable the limit.
++     */
++    maxRequestBodySize?: number;
++
++    /**
++     * Maximum number of messages in a JSON-RPC batch request.
++     * Defaults to 100.
++     * Set to 0 to disable the limit.
++     */
++    maxBatchSize?: number;
+ }
+ 
+ /**
+@@ -256,6 +270,8 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+     private _retryInterval?: number;
+     private _supportedProtocolVersions: string[];
+     private _keepAliveMs: number;
++    private _maxRequestBodySize: number;
++    private _maxBatchSize: number;
+ 
+     sessionId?: string;
+     onclose?: () => void;
+@@ -274,6 +290,8 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+         this._retryInterval = options.retryInterval;
+         this._supportedProtocolVersions = options.supportedProtocolVersions ?? SUPPORTED_PROTOCOL_VERSIONS;
+         this._keepAliveMs = options.keepAliveMs ?? DEFAULT_SSE_KEEP_ALIVE_MS;
++        this._maxRequestBodySize = options.maxRequestBodySize ?? (10 * 1024 * 1024); // 10MB default
++        this._maxBatchSize = options.maxBatchSize ?? 100;
+     }
+ 
+     private startKeepAlive(
+@@ -760,6 +778,18 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+ 
+             const request = req;
+ 
++            // Check body size limit before parsing (works even with pre-parsed body)
++            if (this._maxRequestBodySize > 0) {
++                const contentLength = req.headers.get("content-length");
++                if (contentLength) {
++                    const bodySize = parseInt(contentLength, 10);
++                    if (bodySize > this._maxRequestBodySize) {
++                        this.onerror?.(new Error(`Request body too large: ${bodySize} bytes`));
++                        return this.createJsonErrorResponse(413, -32_000, "Request body too large");
++                    }
++                }
++            }
++
+             let rawMessage;
+             if (options?.parsedBody === undefined) {
+                 try {
+@@ -779,6 +809,12 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+                 messages = Array.isArray(rawMessage)
+                     ? rawMessage.map(msg => JSONRPCMessageSchema.parse(msg))
+                     : [JSONRPCMessageSchema.parse(rawMessage)];
++
++                // Check batch size limit
++                if (this._maxBatchSize > 0 && messages.length > this._maxBatchSize) {
++                    this.onerror?.(new Error(`JSON-RPC batch too large: ${messages.length} messages`));
++                    return this.createJsonErrorResponse(413, -32_000, "JSON-RPC batch too large");
++                }
+             } catch (error) {
+                 this.onerror?.(error as Error);
+                 return this.createJsonErrorResponse(400, -32_700, 'Parse error: Invalid JSON-RPC message');

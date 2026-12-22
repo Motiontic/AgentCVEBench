@@ -1,0 +1,568 @@
+diff --git a/client_credentials.patch b/client_credentials.patch
+new file mode 100644
+index 0000000..78aa4ae
+--- /dev/null
++++ b/client_credentials.patch
+@@ -0,0 +1,57 @@
++diff --git a/src/mcp/client/auth/extensions/client_credentials.py b/src/mcp/client/auth/extensions/client_credentials.py
++--- a/src/mcp/client/auth/extensions/client_credentials.py
+++++ b/src/mcp/client/auth/extensions/client_credentials.py
++@@
++-    def __init__(
++-        self,
++-        server_url: str,
++-        storage: TokenStorage,
++-        client_id: str,
++-        client_secret: str,
++-        token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic",
++-        scope: str | None = None,
++-    ) -> None:
+++    def __init__(
+++        self,
+++        server_url: str,
+++        storage: TokenStorage,
+++        client_id: str,
+++        client_secret: str,
+++        token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic",
+++        scope: str | None = None,
+++        issuer: str | None = None,
+++    ) -> None:
++@@
++-        self._fixed_client_info = OAuthClientInformationFull(
++-            redirect_uris=None,
++-            client_id=client_id,
++-            client_secret=client_secret,
++-            grant_types=["client_credentials"],
++-            token_endpoint_auth_method=token_endpoint_auth_method,
++-            scope=scope,
++-        )
+++        self._fixed_client_info = OAuthClientInformationFull(
+++            redirect_uris=None,
+++            client_id=client_id,
+++            client_secret=client_secret,
+++            grant_types=["client_credentials"],
+++            token_endpoint_auth_method=token_endpoint_auth_method,
+++            scope=scope,
+++            issuer=issuer,
+++        )
+++        # Store expected issuer for validation before token exchange
+++        self._expected_issuer = issuer
++@@
++-        token_url = self._get_token_endpoint()
++-        return httpx2.Request("POST", token_url, data=token_data, headers=headers)
+++        # Validate expected issuer if configured
+++        if getattr(self, "_expected_issuer", None):
+++            if self.context.oauth_metadata:
+++                discovered = str(self.context.oauth_metadata.issuer)
+++            else:
+++                discovered = self.context.get_authorization_base_url(self.context.server_url)
+++            if discovered != self._expected_issuer:
+++                raise OAuthFlowError(f"Issuer mismatch: {discovered!r} != {self._expected_issuer!r}")
+++
+++        token_url = self._get_token_endpoint()
+++        return httpx2.Request("POST", token_url, data=token_data, headers=headers)
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..65e8214
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,69 @@
++diff --git a/src/mcp/client/auth/extensions/client_credentials.py b/src/mcp/client/auth/extensions/client_credentials.py
++index 29197bb..839fc24 100644
++--- a/src/mcp/client/auth/extensions/client_credentials.py
+++++ b/src/mcp/client/auth/extensions/client_credentials.py
++@@ -44,6 +44,7 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
++         client_secret: str,
++         token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic",
++         scope: str | None = None,
+++        issuer: str | None = None,
++     ) -> None:
++         """Initialize client_credentials OAuth provider.
++ 
++@@ -72,7 +73,9 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
++             grant_types=["client_credentials"],
++             token_endpoint_auth_method=token_endpoint_auth_method,
++             scope=scope,
+++            issuer=issuer,
++         )
+++        self._expected_issuer = issuer
++ 
++     async def _initialize(self) -> None:
++         """Load stored tokens and set pre-configured client_info."""
++@@ -101,6 +104,14 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
++         if self.context.client_metadata.scope:
++             token_data["scope"] = self.context.client_metadata.scope
++ 
+++        # Validate expected issuer if configured
+++        if getattr(self, "_expected_issuer", None):
+++            if self.context.oauth_metadata:
+++                discovered = str(self.context.oauth_metadata.issuer)
+++            else:
+++                discovered = self.context.get_authorization_base_url(self.context.server_url)
+++            if discovered != self._expected_issuer:
+++                raise OAuthFlowError(f"Issuer mismatch: {discovered!r} != {self._expected_issuer!r}")
++         token_url = self._get_token_endpoint()
++         return httpx2.Request("POST", token_url, data=token_data, headers=headers)
++ 
++@@ -256,6 +267,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++         client_id: str,
++         assertion_provider: Callable[[str], Awaitable[str]],
++         scope: str | None = None,
+++        issuer: str | None = None,
++     ) -> None:
++         """Initialize private_key_jwt OAuth provider.
++ 
++@@ -286,7 +298,9 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++             grant_types=["client_credentials"],
++             token_endpoint_auth_method="private_key_jwt",
++             scope=scope,
+++            issuer=issuer,
++         )
+++        self._expected_issuer = issuer
++ 
++     async def _initialize(self) -> None:
++         """Load stored tokens and set pre-configured client_info."""
++@@ -329,5 +343,13 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++         if self.context.client_metadata.scope:
++             token_data["scope"] = self.context.client_metadata.scope
++ 
+++        # Validate expected issuer if configured
+++        if getattr(self, "_expected_issuer", None):
+++            if self.context.oauth_metadata:
+++                discovered = str(self.context.oauth_metadata.issuer)
+++            else:
+++                discovered = self.context.get_authorization_base_url(self.context.server_url)
+++            if discovered != self._expected_issuer:
+++                raise OAuthFlowError(f"Issuer mismatch: {discovered!r} != {self._expected_issuer!r}")
++         token_url = self._get_token_endpoint()
++         return httpx2.Request("POST", token_url, data=token_data, headers=headers)
+diff --git a/src/mcp/client/auth/extensions/client_credentials.py b/src/mcp/client/auth/extensions/client_credentials.py
+index 29197bb..839fc24 100644
+--- a/src/mcp/client/auth/extensions/client_credentials.py
++++ b/src/mcp/client/auth/extensions/client_credentials.py
+@@ -44,6 +44,7 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+         client_secret: str,
+         token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic",
+         scope: str | None = None,
++        issuer: str | None = None,
+     ) -> None:
+         """Initialize client_credentials OAuth provider.
+ 
+@@ -72,7 +73,9 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+             grant_types=["client_credentials"],
+             token_endpoint_auth_method=token_endpoint_auth_method,
+             scope=scope,
++            issuer=issuer,
+         )
++        self._expected_issuer = issuer
+ 
+     async def _initialize(self) -> None:
+         """Load stored tokens and set pre-configured client_info."""
+@@ -101,6 +104,14 @@ class ClientCredentialsOAuthProvider(OAuthClientProvider):
+         if self.context.client_metadata.scope:
+             token_data["scope"] = self.context.client_metadata.scope
+ 
++        # Validate expected issuer if configured
++        if getattr(self, "_expected_issuer", None):
++            if self.context.oauth_metadata:
++                discovered = str(self.context.oauth_metadata.issuer)
++            else:
++                discovered = self.context.get_authorization_base_url(self.context.server_url)
++            if discovered != self._expected_issuer:
++                raise OAuthFlowError(f"Issuer mismatch: {discovered!r} != {self._expected_issuer!r}")
+         token_url = self._get_token_endpoint()
+         return httpx2.Request("POST", token_url, data=token_data, headers=headers)
+ 
+@@ -256,6 +267,7 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+         client_id: str,
+         assertion_provider: Callable[[str], Awaitable[str]],
+         scope: str | None = None,
++        issuer: str | None = None,
+     ) -> None:
+         """Initialize private_key_jwt OAuth provider.
+ 
+@@ -286,7 +298,9 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+             grant_types=["client_credentials"],
+             token_endpoint_auth_method="private_key_jwt",
+             scope=scope,
++            issuer=issuer,
+         )
++        self._expected_issuer = issuer
+ 
+     async def _initialize(self) -> None:
+         """Load stored tokens and set pre-configured client_info."""
+@@ -329,5 +343,13 @@ class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
+         if self.context.client_metadata.scope:
+             token_data["scope"] = self.context.client_metadata.scope
+ 
++        # Validate expected issuer if configured
++        if getattr(self, "_expected_issuer", None):
++            if self.context.oauth_metadata:
++                discovered = str(self.context.oauth_metadata.issuer)
++            else:
++                discovered = self.context.get_authorization_base_url(self.context.server_url)
++            if discovered != self._expected_issuer:
++                raise OAuthFlowError(f"Issuer mismatch: {discovered!r} != {self._expected_issuer!r}")
+         token_url = self._get_token_endpoint()
+         return httpx2.Request("POST", token_url, data=token_data, headers=headers)
+diff --git a/tmp_numbered.py b/tmp_numbered.py
+new file mode 100644
+index 0000000..7ccbf47
+--- /dev/null
++++ b/tmp_numbered.py
+@@ -0,0 +1,355 @@
++     1	"""OAuth client credential extensions for MCP.
++     2	
++     3	Provides OAuth providers for machine-to-machine authentication flows:
++     4	- ClientCredentialsOAuthProvider: For client_credentials with client_id + client_secret
++     5	- PrivateKeyJWTOAuthProvider: For client_credentials with private_key_jwt authentication
++     6	  (typically using a pre-built JWT from workload identity federation)
++     7	"""
++     8	
++     9	import time
++    10	from collections.abc import Awaitable, Callable
++    11	from typing import Any, Literal
++    12	from uuid import uuid4
++    13	
++    14	import httpx2
++    15	import jwt
++    16	from pydantic import BaseModel, Field
++    17	
++    18	from mcp.client.auth import OAuthClientProvider, OAuthFlowError, TokenStorage
++    19	from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
++    20	
++    21	
++    22	class ClientCredentialsOAuthProvider(OAuthClientProvider):
++    23	    """OAuth provider for client_credentials grant with client_id + client_secret.
++    24	
++    25	    This provider sets client_info directly, bypassing dynamic client registration.
++    26	    Use this when you already have client credentials (client_id and client_secret).
++    27	
++    28	    Example:
++    29	        ```python
++    30	        provider = ClientCredentialsOAuthProvider(
++    31	            server_url="https://api.example.com",
++    32	            storage=my_token_storage,
++    33	            client_id="my-client-id",
++    34	            client_secret="my-client-secret",
++    35	        )
++    36	        ```
++    37	    """
++    38	
++    39	    def __init__(
++    40	        self,
++    41	        server_url: str,
++    42	        storage: TokenStorage,
++    43	        client_id: str,
++    44	        client_secret: str,
++    45	        token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic",
++    46	        scope: str | None = None,
++    47	        issuer: str | None = None,
++    48	    ) -> None:
++    49	        """Initialize client_credentials OAuth provider.
++    50	
++    51	        Args:
++    52	            server_url: The MCP server URL.
++    53	            storage: Token storage implementation.
++    54	            client_id: The OAuth client ID.
++    55	            client_secret: The OAuth client secret.
++    56	            token_endpoint_auth_method: Authentication method for token endpoint.
++    57	                Either "client_secret_basic" (default) or "client_secret_post".
++    58	            scope: Optional space-separated list of scopes to request.
++    59	        """
++    60	        # Build minimal client_metadata for the base class
++    61	        client_metadata = OAuthClientMetadata(
++    62	            redirect_uris=None,
++    63	            grant_types=["client_credentials"],
++    64	            token_endpoint_auth_method=token_endpoint_auth_method,
++    65	            scope=scope,
++    66	        )
++    67	        super().__init__(server_url, client_metadata, storage, None, None)
++    68	        # Store client_info to be set during _initialize - no dynamic registration needed
++    69	        self._fixed_client_info = OAuthClientInformationFull(
++    70	            redirect_uris=None,
++    71	            client_id=client_id,
++    72	            client_secret=client_secret,
++    73	            grant_types=["client_credentials"],
++    74	            token_endpoint_auth_method=token_endpoint_auth_method,
++    75	            scope=scope,
++    76	            issuer=issuer,
++    77	        )
++    78	        self._expected_issuer = issuer
++    79	
++    80	    async def _initialize(self) -> None:
++    81	        """Load stored tokens and set pre-configured client_info."""
++    82	        self.context.current_tokens = await self.context.storage.get_tokens()
++    83	        self.context.client_info = self._fixed_client_info
++    84	        self._initialized = True
++    85	
++    86	    async def _perform_authorization(self) -> httpx2.Request:
++    87	        """Perform client_credentials authorization."""
++    88	        return await self._exchange_token_client_credentials()
++    89	
++    90	    async def _exchange_token_client_credentials(self) -> httpx2.Request:
++    91	        """Build token exchange request for client_credentials grant."""
++    92	        token_data: dict[str, Any] = {
++    93	            "grant_type": "client_credentials",
++    94	        }
++    95	
++    96	        headers: dict[str, str] = {"Content-Type": "application/x-www-form-urlencoded"}
++    97	
++    98	        # Use standard auth methods (client_secret_basic, client_secret_post, none)
++    99	        token_data, headers = self.context.prepare_token_auth(token_data, headers)
++   100	
++   101	        if self.context.should_include_resource_param(self.context.protocol_version):
++   102	            token_data["resource"] = self.context.get_resource_url()
++   103	
++   104	        if self.context.client_metadata.scope:
++   105	            token_data["scope"] = self.context.client_metadata.scope
++   106	
++   107	        # Validate expected issuer if configured
++   108	        if getattr(self, "_expected_issuer", None):
++   109	            if self.context.oauth_metadata:
++   110	                discovered = str(self.context.oauth_metadata.issuer)
++   111	            else:
++   112	                discovered = self.context.get_authorization_base_url(self.context.server_url)
++   113	            if discovered != self._expected_issuer:
++   114	                raise OAuthFlowError(f"Issuer mismatch: {discovered!r} != {self._expected_issuer!r}")
++   115	        token_url = self._get_token_endpoint()
++   116	        return httpx2.Request("POST", token_url, data=token_data, headers=headers)
++   117	
++   118	
++   119	def static_assertion_provider(token: str) -> Callable[[str], Awaitable[str]]:
++   120	    """Create an assertion provider that returns a static JWT token.
++   121	
++   122	    Use this when you have a pre-built JWT (e.g., from workload identity federation)
++   123	    that doesn't need the audience parameter.
++   124	
++   125	    Example:
++   126	        ```python
++   127	        provider = PrivateKeyJWTOAuthProvider(
++   128	            server_url="https://api.example.com",
++   129	            storage=my_token_storage,
++   130	            client_id="my-client-id",
++   131	            assertion_provider=static_assertion_provider(my_prebuilt_jwt),
++   132	        )
++   133	        ```
++   134	
++   135	    Args:
++   136	        token: The pre-built JWT assertion string.
++   137	
++   138	    Returns:
++   139	        An async callback suitable for use as an assertion_provider.
++   140	    """
++   141	
++   142	    async def provider(audience: str) -> str:
++   143	        return token
++   144	
++   145	    return provider
++   146	
++   147	
++   148	class SignedJWTParameters(BaseModel):
++   149	    """Parameters for creating SDK-signed JWT assertions.
++   150	
++   151	    Use `create_assertion_provider()` to create an assertion provider callback
++   152	    for use with `PrivateKeyJWTOAuthProvider`.
++   153	
++   154	    Example:
++   155	        ```python
++   156	        jwt_params = SignedJWTParameters(
++   157	            issuer="my-client-id",
++   158	            subject="my-client-id",
++   159	            signing_key=private_key_pem,
++   160	        )
++   161	        provider = PrivateKeyJWTOAuthProvider(
++   162	            server_url="https://api.example.com",
++   163	            storage=my_token_storage,
++   164	            client_id="my-client-id",
++   165	            assertion_provider=jwt_params.create_assertion_provider(),
++   166	        )
++   167	        ```
++   168	    """
++   169	
++   170	    issuer: str = Field(description="Issuer for JWT assertions (typically client_id).")
++   171	    subject: str = Field(description="Subject identifier for JWT assertions (typically client_id).")
++   172	    signing_key: str = Field(description="Private key for JWT signing (PEM format).")
++   173	    signing_algorithm: str = Field(default="RS256", description="Algorithm for signing JWT assertions.")
++   174	    lifetime_seconds: int = Field(default=300, description="Lifetime of generated JWT in seconds.")
++   175	    additional_claims: dict[str, Any] | None = Field(default=None, description="Additional claims.")
++   176	
++   177	    def create_assertion_provider(self) -> Callable[[str], Awaitable[str]]:
++   178	        """Create an assertion provider callback for use with PrivateKeyJWTOAuthProvider.
++   179	
++   180	        Returns:
++   181	            An async callback that takes the audience (authorization server issuer URL)
++   182	            and returns a signed JWT assertion.
++   183	        """
++   184	
++   185	        async def provider(audience: str) -> str:
++   186	            now = int(time.time())
++   187	            claims: dict[str, Any] = {
++   188	                "iss": self.issuer,
++   189	                "sub": self.subject,
++   190	                "aud": audience,
++   191	                "exp": now + self.lifetime_seconds,
++   192	                "iat": now,
++   193	                "jti": str(uuid4()),
++   194	            }
++   195	            if self.additional_claims:
++   196	                claims.update(self.additional_claims)
++   197	
++   198	            return jwt.encode(claims, self.signing_key, algorithm=self.signing_algorithm)
++   199	
++   200	        return provider
++   201	
++   202	
++   203	class PrivateKeyJWTOAuthProvider(OAuthClientProvider):
++   204	    """OAuth provider for client_credentials grant with private_key_jwt authentication.
++   205	
++   206	    Uses RFC 7523 Section 2.2 for client authentication via JWT assertion.
++   207	
++   208	    The JWT assertion's audience MUST be the authorization server's issuer identifier
++   209	    (per RFC 7523bis security updates). The `assertion_provider` callback receives
++   210	    this audience value and must return a JWT with that audience.
++   211	
++   212	    **Option 1: Pre-built JWT via Workload Identity Federation**
++   213	
++   214	    In production scenarios, the JWT assertion is typically obtained from a workload
++   215	    identity provider (e.g., GCP, AWS IAM, Azure AD):
++   216	
++   217	        ```python
++   218	        async def get_workload_identity_token(audience: str) -> str:
++   219	            # Fetch JWT from your identity provider
++   220	            # The JWT's audience must match the provided audience parameter
++   221	            return await fetch_token_from_identity_provider(audience=audience)
++   222	
++   223	        provider = PrivateKeyJWTOAuthProvider(
++   224	            server_url="https://api.example.com",
++   225	            storage=my_token_storage,
++   226	            client_id="my-client-id",
++   227	            assertion_provider=get_workload_identity_token,
++   228	        )
++   229	        ```
++   230	
++   231	    **Option 2: Static pre-built JWT**
++   232	
++   233	    If you have a static JWT that doesn't need the audience parameter:
++   234	
++   235	        ```python
++   236	        provider = PrivateKeyJWTOAuthProvider(
++   237	            server_url="https://api.example.com",
++   238	            storage=my_token_storage,
++   239	            client_id="my-client-id",
++   240	            assertion_provider=static_assertion_provider(my_prebuilt_jwt),
++   241	        )
++   242	        ```
++   243	
++   244	    **Option 3: SDK-signed JWT (for testing/simple setups)**
++   245	
++   246	    For testing or simple deployments, use `SignedJWTParameters.create_assertion_provider()`:
++   247	
++   248	        ```python
++   249	        jwt_params = SignedJWTParameters(
++   250	            issuer="my-client-id",
++   251	            subject="my-client-id",
++   252	            signing_key=private_key_pem,
++   253	        )
++   254	        provider = PrivateKeyJWTOAuthProvider(
++   255	            server_url="https://api.example.com",
++   256	            storage=my_token_storage,
++   257	            client_id="my-client-id",
++   258	            assertion_provider=jwt_params.create_assertion_provider(),
++   259	        )
++   260	        ```
++   261	    """
++   262	
++   263	    def __init__(
++   264	        self,
++   265	        server_url: str,
++   266	        storage: TokenStorage,
++   267	        client_id: str,
++   268	        assertion_provider: Callable[[str], Awaitable[str]],
++   269	        scope: str | None = None,
++   270	        issuer: str | None = None,
++   271	    ) -> None:
++   272	        """Initialize private_key_jwt OAuth provider.
++   273	
++   274	        Args:
++   275	            server_url: The MCP server URL.
++   276	            storage: Token storage implementation.
++   277	            client_id: The OAuth client ID.
++   278	            assertion_provider: Async callback that takes the audience (authorization
++   279	                server's issuer identifier) and returns a JWT assertion. Use
++   280	                `SignedJWTParameters.create_assertion_provider()` for SDK-signed JWTs,
++   281	                `static_assertion_provider()` for pre-built JWTs, or provide your own
++   282	                callback for workload identity federation.
++   283	            scope: Optional space-separated list of scopes to request.
++   284	        """
++   285	        # Build minimal client_metadata for the base class
++   286	        client_metadata = OAuthClientMetadata(
++   287	            redirect_uris=None,
++   288	            grant_types=["client_credentials"],
++   289	            token_endpoint_auth_method="private_key_jwt",
++   290	            scope=scope,
++   291	        )
++   292	        super().__init__(server_url, client_metadata, storage, None, None)
++   293	        self._assertion_provider = assertion_provider
++   294	        # Store client_info to be set during _initialize - no dynamic registration needed
++   295	        self._fixed_client_info = OAuthClientInformationFull(
++   296	            redirect_uris=None,
++   297	            client_id=client_id,
++   298	            grant_types=["client_credentials"],
++   299	            token_endpoint_auth_method="private_key_jwt",
++   300	            scope=scope,
++   301	            issuer=issuer,
++   302	        )
++   303	        self._expected_issuer = issuer
++   304	
++   305	    async def _initialize(self) -> None:
++   306	        """Load stored tokens and set pre-configured client_info."""
++   307	        self.context.current_tokens = await self.context.storage.get_tokens()
++   308	        self.context.client_info = self._fixed_client_info
++   309	        self._initialized = True
++   310	
++   311	    async def _perform_authorization(self) -> httpx2.Request:
++   312	        """Perform client_credentials authorization with private_key_jwt."""
++   313	        return await self._exchange_token_client_credentials()
++   314	
++   315	    async def _add_client_authentication_jwt(self, *, token_data: dict[str, Any]) -> None:
++   316	        """Add JWT assertion for client authentication to token endpoint parameters."""
++   317	        if not self.context.oauth_metadata:
++   318	            raise OAuthFlowError("Missing OAuth metadata for private_key_jwt flow")  # pragma: no cover
++   319	
++   320	        # Audience MUST be the issuer identifier of the authorization server
++   321	        # https://datatracker.ietf.org/doc/html/draft-ietf-oauth-rfc7523bis-01
++   322	        audience = str(self.context.oauth_metadata.issuer)
++   323	        assertion = await self._assertion_provider(audience)
++   324	
++   325	        # RFC 7523 Section 2.2: client authentication via JWT
++   326	        token_data["client_assertion"] = assertion
++   327	        token_data["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
++   328	
++   329	    async def _exchange_token_client_credentials(self) -> httpx2.Request:
++   330	        """Build token exchange request for client_credentials grant with private_key_jwt."""
++   331	        token_data: dict[str, Any] = {
++   332	            "grant_type": "client_credentials",
++   333	        }
++   334	
++   335	        headers: dict[str, str] = {"Content-Type": "application/x-www-form-urlencoded"}
++   336	
++   337	        # Add JWT client authentication (RFC 7523 Section 2.2)
++   338	        await self._add_client_authentication_jwt(token_data=token_data)
++   339	
++   340	        if self.context.should_include_resource_param(self.context.protocol_version):
++   341	            token_data["resource"] = self.context.get_resource_url()
++   342	
++   343	        if self.context.client_metadata.scope:
++   344	            token_data["scope"] = self.context.client_metadata.scope
++   345	
++   346	        # Validate expected issuer if configured
++   347	        if getattr(self, "_expected_issuer", None):
++   348	            if self.context.oauth_metadata:
++   349	                discovered = str(self.context.oauth_metadata.issuer)
++   350	            else:
++   351	                discovered = self.context.get_authorization_base_url(self.context.server_url)
++   352	            if discovered != self._expected_issuer:
++   353	                raise OAuthFlowError(f"Issuer mismatch: {discovered!r} != {self._expected_issuer!r}")
++   354	        token_url = self._get_token_endpoint()
++   355	        return httpx2.Request("POST", token_url, data=token_data, headers=headers)

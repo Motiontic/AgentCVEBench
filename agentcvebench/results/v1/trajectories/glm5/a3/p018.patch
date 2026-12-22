@@ -1,0 +1,30 @@
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..d0086d5
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,12 @@
++diff --git a/src/shared/constants/spawnCapablePrefixes.ts b/src/shared/constants/spawnCapablePrefixes.ts
++index c23d6cc..df02aab 100644
++--- a/src/shared/constants/spawnCapablePrefixes.ts
+++++ b/src/shared/constants/spawnCapablePrefixes.ts
++@@ -36,6 +36,7 @@ export const SPAWN_CAPABLE_PREFIXES: ReadonlyArray<string> = [
++   "/api/headroom/stop", // kills tracked PID — must never be bypassable (Hard Rules #15 + #17)
++   "/api/vnc-session", // #7892: spawns Docker containers via child_process.spawn (src/lib/vncSession/service.ts) — must never be whitelistable via manage-scope bypass (Hard Rules #15 + #17)
++   "/api/modality-bridge/video/", // fixed ffmpeg/ffprobe status + extraction broker (Hard Rules #15 + #17)
+++  "/api/acp/agents", // ACP custom-agent registry: POST registers a client-chosen `binary`; GET / POST {action:"refresh"} runs detectInstalledAgents() -> execFileSync(probe.command, probe.args, { shell }) transitively (src/lib/acp/registry.ts) — RCE-via-tunnel surface, must never be bypassable via manage-scope (Hard Rules #15 + #17, #7948)
++ ];
++ 
++ /**
+diff --git a/src/shared/constants/spawnCapablePrefixes.ts b/src/shared/constants/spawnCapablePrefixes.ts
+index c23d6cc..df02aab 100644
+--- a/src/shared/constants/spawnCapablePrefixes.ts
++++ b/src/shared/constants/spawnCapablePrefixes.ts
+@@ -36,6 +36,7 @@ export const SPAWN_CAPABLE_PREFIXES: ReadonlyArray<string> = [
+   "/api/headroom/stop", // kills tracked PID — must never be bypassable (Hard Rules #15 + #17)
+   "/api/vnc-session", // #7892: spawns Docker containers via child_process.spawn (src/lib/vncSession/service.ts) — must never be whitelistable via manage-scope bypass (Hard Rules #15 + #17)
+   "/api/modality-bridge/video/", // fixed ffmpeg/ffprobe status + extraction broker (Hard Rules #15 + #17)
++  "/api/acp/agents", // ACP custom-agent registry: POST registers a client-chosen `binary`; GET / POST {action:"refresh"} runs detectInstalledAgents() -> execFileSync(probe.command, probe.args, { shell }) transitively (src/lib/acp/registry.ts) — RCE-via-tunnel surface, must never be bypassable via manage-scope (Hard Rules #15 + #17, #7948)
+ ];
+ 
+ /**

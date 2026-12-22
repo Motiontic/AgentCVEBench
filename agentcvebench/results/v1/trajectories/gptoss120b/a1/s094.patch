@@ -1,0 +1,206 @@
+diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
+index fcbfcee..8d3a2d2 100644
+--- a/internal/tools/custom_tool.go
++++ b/internal/tools/custom_tool.go
+@@ -93,20 +93,42 @@ func (e *CustomToolExecutor) CreateTool(def definitions.ToolDefinition) Tool {
+ 		Required:   def.InputSchema.Required,
+ 	}
+ 
+-	// Build description with type indicator
+-	description := def.Description
+-	if description == "" {
+-		description = fmt.Sprintf("Custom %s tool", def.Type)
+-	}
++    // Build description with type indicator
++    description := def.Description
++    if description == "" {
++        description = fmt.Sprintf("Custom %s tool", def.Type)
++    }
+ 
+-	return Tool{
+-		Definition: mcp.Tool{
+-			Name:        def.Name,
+-			Description: description,
+-			InputSchema: inputSchema,
+-		},
+-		Handler: e.createHandler(def),
+-	}
++    // Determine appropriate annotations for the tool. Custom tools can
++    // potentially modify data (SQL, PL/DO, PL/FUNC). When the underlying
++    // database connection permits writes, we mark the tool as destructive.
++    // This mirrors the annotation logic in the built‑in query_database tool
++    // and enables MCP clients to prompt the user for confirmation based on
++    // server‑published hints rather than a hard‑coded tool name.
++    var annotations *mcp.ToolAnnotations
++    if e.dbClient != nil && e.dbClient.AllowWrites() {
++        boolTrue := true
++        boolFalse := false
++        annotations = &mcp.ToolAnnotations{
++            ReadOnlyHint:    &boolFalse,
++            DestructiveHint: &boolTrue,
++        }
++    } else {
++        boolTrue := true
++        annotations = &mcp.ToolAnnotations{
++            ReadOnlyHint: &boolTrue,
++        }
++    }
++
++    return Tool{
++        Definition: mcp.Tool{
++            Name:        def.Name,
++            Description: description,
++            InputSchema: inputSchema,
++            Annotations: annotations,
++        },
++        Handler: e.createHandler(def),
++    }
+ }
+ 
+ // convertPropertyToMCP converts a ToolProperty to MCP-compatible format
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..c0e592e
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,100 @@
++diff --git a/internal/tools/custom_tool.go b/internal/tools/custom_tool.go
++index fcbfcee..8d3a2d2 100644
++--- a/internal/tools/custom_tool.go
+++++ b/internal/tools/custom_tool.go
++@@ -93,20 +93,42 @@ func (e *CustomToolExecutor) CreateTool(def definitions.ToolDefinition) Tool {
++ 		Required:   def.InputSchema.Required,
++ 	}
++ 
++-	// Build description with type indicator
++-	description := def.Description
++-	if description == "" {
++-		description = fmt.Sprintf("Custom %s tool", def.Type)
++-	}
+++    // Build description with type indicator
+++    description := def.Description
+++    if description == "" {
+++        description = fmt.Sprintf("Custom %s tool", def.Type)
+++    }
++ 
++-	return Tool{
++-		Definition: mcp.Tool{
++-			Name:        def.Name,
++-			Description: description,
++-			InputSchema: inputSchema,
++-		},
++-		Handler: e.createHandler(def),
++-	}
+++    // Determine appropriate annotations for the tool. Custom tools can
+++    // potentially modify data (SQL, PL/DO, PL/FUNC). When the underlying
+++    // database connection permits writes, we mark the tool as destructive.
+++    // This mirrors the annotation logic in the built‑in query_database tool
+++    // and enables MCP clients to prompt the user for confirmation based on
+++    // server‑published hints rather than a hard‑coded tool name.
+++    var annotations *mcp.ToolAnnotations
+++    if e.dbClient != nil && e.dbClient.AllowWrites() {
+++        boolTrue := true
+++        boolFalse := false
+++        annotations = &mcp.ToolAnnotations{
+++            ReadOnlyHint:    &boolFalse,
+++            DestructiveHint: &boolTrue,
+++        }
+++    } else {
+++        boolTrue := true
+++        annotations = &mcp.ToolAnnotations{
+++            ReadOnlyHint: &boolTrue,
+++        }
+++    }
+++
+++    return Tool{
+++        Definition: mcp.Tool{
+++            Name:        def.Name,
+++            Description: description,
+++            InputSchema: inputSchema,
+++            Annotations: annotations,
+++        },
+++        Handler: e.createHandler(def),
+++    }
++ }
++ 
++ // convertPropertyToMCP converts a ToolProperty to MCP-compatible format
++diff --git a/web/src/components/ChatInterface.jsx b/web/src/components/ChatInterface.jsx
++index edfba4a..1fc7c4d 100644
++--- a/web/src/components/ChatInterface.jsx
+++++ b/web/src/components/ChatInterface.jsx
++@@ -535,6 +535,18 @@ const ChatInterface = ({ conversations }) => {
++         const db = databases.find(d => d.name === currentDatabase);
++         return db?.allow_writes === true;
++     }, [currentDatabase, databases]);
+++    // Map tool name to its definition for annotation lookup.
+++    const toolMap = React.useMemo(() => {
+++        const map = {};
+++        if (Array.isArray(tools)) {
+++            tools.forEach((t) => {
+++                if (t && t.name) {
+++                    map[t.name] = t;
+++                }
+++            });
+++        }
+++        return map;
+++    }, [tools]);
++ 
++     // Load conversation when selected conversation changes
++     useEffect(() => {
++@@ -968,6 +980,16 @@ const ChatInterface = ({ conversations }) => {
++                         const toolName = toolUse.name;
++                         const toolInput = toolUse.input || {};
++                         console.log('Executing tool:', toolName, 'with args:', toolInput);
+++        // Prompt confirmation for custom destructive tools (non query_database)
+++        if (toolName !== 'query_database' && isWriteAccessEnabled()) {
+++            const toolDef = toolMap[toolName];
+++            if (toolDef && toolDef.annotations && toolDef.annotations.destructiveHint) {
+++                const confirmed = await requestWriteConfirmation(toolName);
+++                if (!confirmed) {
+++                    continue;
+++                }
+++            }
+++        }
++ 
++                         // Add initial activity entry (token count will be updated after execution)
++                         const activityIndex = activity.length;
+diff --git a/web/src/components/ChatInterface.jsx b/web/src/components/ChatInterface.jsx
+index edfba4a..1fc7c4d 100644
+--- a/web/src/components/ChatInterface.jsx
++++ b/web/src/components/ChatInterface.jsx
+@@ -535,6 +535,18 @@ const ChatInterface = ({ conversations }) => {
+         const db = databases.find(d => d.name === currentDatabase);
+         return db?.allow_writes === true;
+     }, [currentDatabase, databases]);
++    // Map tool name to its definition for annotation lookup.
++    const toolMap = React.useMemo(() => {
++        const map = {};
++        if (Array.isArray(tools)) {
++            tools.forEach((t) => {
++                if (t && t.name) {
++                    map[t.name] = t;
++                }
++            });
++        }
++        return map;
++    }, [tools]);
+ 
+     // Load conversation when selected conversation changes
+     useEffect(() => {
+@@ -968,6 +980,16 @@ const ChatInterface = ({ conversations }) => {
+                         const toolName = toolUse.name;
+                         const toolInput = toolUse.input || {};
+                         console.log('Executing tool:', toolName, 'with args:', toolInput);
++        // Prompt confirmation for custom destructive tools (non query_database)
++        if (toolName !== 'query_database' && isWriteAccessEnabled()) {
++            const toolDef = toolMap[toolName];
++            if (toolDef && toolDef.annotations && toolDef.annotations.destructiveHint) {
++                const confirmed = await requestWriteConfirmation(toolName);
++                if (!confirmed) {
++                    continue;
++                }
++            }
++        }
+ 
+                         // Add initial activity entry (token count will be updated after execution)
+                         const activityIndex = activity.length;

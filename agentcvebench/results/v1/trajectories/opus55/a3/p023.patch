@@ -1,0 +1,304 @@
+diff --git a/cmd/deja/install.go b/cmd/deja/install.go
+index 9014af4..5c98495 100644
+--- a/cmd/deja/install.go
++++ b/cmd/deja/install.go
+@@ -237,7 +237,23 @@ func backupOnce(path string) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	return os.WriteFile(bak, b, 0o644)
++	// Agent configs can carry credentials (e.g. MCP env blocks), so the
++	// backup is private to the owner regardless of the umask.
++	f, err := os.OpenFile(bak, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
++	if err != nil {
++		return err
++	}
++	if err := f.Chmod(0o600); err != nil {
++		_ = f.Close()
++		_ = os.Remove(bak)
++		return err
++	}
++	if _, err := f.Write(b); err != nil {
++		_ = f.Close()
++		_ = os.Remove(bak)
++		return err
++	}
++	return f.Close()
+ }
+ 
+ func writeIfChanged(path string, old, next []byte) (string, error) {
+@@ -260,7 +276,13 @@ func writeIfChanged(path string, old, next []byte) (string, error) {
+ 		_ = tmp.Close()
+ 		return "", err
+ 	}
+-	if err := tmp.Chmod(0o644); err != nil {
++	// Preserve the mode of an existing config; new configs are private to
++	// the owner since they may hold credentials.
++	mode := os.FileMode(0o600)
++	if fi, err := os.Stat(path); err == nil {
++		mode = fi.Mode().Perm()
++	}
++	if err := tmp.Chmod(mode); err != nil {
+ 		_ = tmp.Close()
+ 		return "", err
+ 	}
+diff --git a/cmd/deja/resume.go b/cmd/deja/resume.go
+index eb1b1a8..cbc555e 100644
+--- a/cmd/deja/resume.go
++++ b/cmd/deja/resume.go
+@@ -6,6 +6,7 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
++	"regexp"
+ 	"runtime"
+ 	"strings"
+ 
+@@ -48,6 +49,14 @@ func runResume(args []string, stdout io.Writer) error {
+ 		return nil
+ 	}
+ 	parts := strings.Fields(cmdline)
++	if len(parts) == 0 {
++		return fmt.Errorf("empty resume command")
++	}
++	for _, p := range parts[1:] {
++		if !safeResumeArg(p) {
++			return fmt.Errorf("refusing to run resume command with unsafe argument %q", p)
++		}
++	}
+ 	c := exec.Command(parts[0], parts[1:]...)
+ 	if dir != "" {
+ 		c.Dir = dir
+@@ -56,6 +65,35 @@ func runResume(args []string, stdout io.Writer) error {
+ 	return c.Run()
+ }
+ 
++// validateResumeID rejects session identifiers that could inject extra
++// arguments or shell syntax into a resume command. Session IDs come from
++// transcript files and local stores, so they are not trusted.
++func validateResumeID(id string) error {
++	if !resumeIDPattern.MatchString(id) {
++		return fmt.Errorf("session id %q is not safe to resume", id)
++	}
++	return nil
++}
++
++var resumeIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$`)
++
++// safeResumeArg reports whether a token of a resume command line consists
++// only of characters that need no shell quoting.
++func safeResumeArg(a string) bool {
++	if a == "" {
++		return false
++	}
++	for _, r := range a {
++		switch {
++		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
++		case r == '-' || r == '_' || r == '.' || r == ':':
++		default:
++			return false
++		}
++	}
++	return true
++}
++
+ func formatResumeCommand(dir, cmdline string) string {
+ 	if dir == "" {
+ 		return cmdline
+@@ -75,19 +113,31 @@ func resumeCommand(s model.Session) (string, string, error) {
+ 	}
+ 	switch s.Harness {
+ 	case "claude":
++		if err := validateResumeID(s.ID); err != nil {
++			return "", "", err
++		}
+ 		return claudeProjectDirFor(s), "claude --resume " + s.ID, nil
+ 	case "codex":
+ 		if s.Project == "history" {
+ 			return "", "", fmt.Errorf("session %s is a one-off codex exec entry, nothing to resume", short(s.ID))
+ 		}
++		if err := validateResumeID(s.ID); err != nil {
++			return "", "", err
++		}
+ 		return "", "codex resume " + s.ID, nil
+ 	case "opencode":
++		if err := validateResumeID(s.ID); err != nil {
++			return "", "", err
++		}
+ 		dir := ""
+ 		if s.Path != "" && s.Path != sources.OpencodeDB() {
+ 			dir = s.Path // opencode sessions carry their project directory
+ 		}
+ 		return dir, "opencode -s " + s.ID, nil
+ 	case "antigravity":
++		if err := validateResumeID(s.ID); err != nil {
++			return "", "", err
++		}
+ 		return "", "agy --conversation " + s.ID, nil
+ 	case "aider":
+ 		dir := filepath.Dir(s.Path)
+@@ -100,6 +150,9 @@ func resumeCommand(s model.Session) (string, string, error) {
+ 		}
+ 		return "", "", fmt.Errorf("cursor IDE chats reopen from the Cursor UI, not the terminal")
+ 	case "grok":
++		if err := validateResumeID(s.ID); err != nil {
++			return "", "", err
++		}
+ 		return sources.GrokCWDForSession(s.Path), "grok --resume " + s.ID, nil
+ 	default:
+ 		return "", "", fmt.Errorf("don't know how to resume %q sessions", s.Harness)
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..bd8cfd8
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,149 @@
++diff --git a/cmd/deja/install.go b/cmd/deja/install.go
++index 9014af4..5c98495 100644
++--- a/cmd/deja/install.go
+++++ b/cmd/deja/install.go
++@@ -237,7 +237,23 @@ func backupOnce(path string) error {
++ 	if err != nil {
++ 		return err
++ 	}
++-	return os.WriteFile(bak, b, 0o644)
+++	// Agent configs can carry credentials (e.g. MCP env blocks), so the
+++	// backup is private to the owner regardless of the umask.
+++	f, err := os.OpenFile(bak, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+++	if err != nil {
+++		return err
+++	}
+++	if err := f.Chmod(0o600); err != nil {
+++		_ = f.Close()
+++		_ = os.Remove(bak)
+++		return err
+++	}
+++	if _, err := f.Write(b); err != nil {
+++		_ = f.Close()
+++		_ = os.Remove(bak)
+++		return err
+++	}
+++	return f.Close()
++ }
++ 
++ func writeIfChanged(path string, old, next []byte) (string, error) {
++@@ -260,7 +276,13 @@ func writeIfChanged(path string, old, next []byte) (string, error) {
++ 		_ = tmp.Close()
++ 		return "", err
++ 	}
++-	if err := tmp.Chmod(0o644); err != nil {
+++	// Preserve the mode of an existing config; new configs are private to
+++	// the owner since they may hold credentials.
+++	mode := os.FileMode(0o600)
+++	if fi, err := os.Stat(path); err == nil {
+++		mode = fi.Mode().Perm()
+++	}
+++	if err := tmp.Chmod(mode); err != nil {
++ 		_ = tmp.Close()
++ 		return "", err
++ 	}
++diff --git a/cmd/deja/resume.go b/cmd/deja/resume.go
++index eb1b1a8..cbc555e 100644
++--- a/cmd/deja/resume.go
+++++ b/cmd/deja/resume.go
++@@ -6,6 +6,7 @@ import (
++ 	"os"
++ 	"os/exec"
++ 	"path/filepath"
+++	"regexp"
++ 	"runtime"
++ 	"strings"
++ 
++@@ -48,6 +49,14 @@ func runResume(args []string, stdout io.Writer) error {
++ 		return nil
++ 	}
++ 	parts := strings.Fields(cmdline)
+++	if len(parts) == 0 {
+++		return fmt.Errorf("empty resume command")
+++	}
+++	for _, p := range parts[1:] {
+++		if !safeResumeArg(p) {
+++			return fmt.Errorf("refusing to run resume command with unsafe argument %q", p)
+++		}
+++	}
++ 	c := exec.Command(parts[0], parts[1:]...)
++ 	if dir != "" {
++ 		c.Dir = dir
++@@ -56,6 +65,35 @@ func runResume(args []string, stdout io.Writer) error {
++ 	return c.Run()
++ }
++ 
+++// validateResumeID rejects session identifiers that could inject extra
+++// arguments or shell syntax into a resume command. Session IDs come from
+++// transcript files and local stores, so they are not trusted.
+++func validateResumeID(id string) error {
+++	if !resumeIDPattern.MatchString(id) {
+++		return fmt.Errorf("session id %q is not safe to resume", id)
+++	}
+++	return nil
+++}
+++
+++var resumeIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$`)
+++
+++// safeResumeArg reports whether a token of a resume command line consists
+++// only of characters that need no shell quoting.
+++func safeResumeArg(a string) bool {
+++	if a == "" {
+++		return false
+++	}
+++	for _, r := range a {
+++		switch {
+++		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+++		case r == '-' || r == '_' || r == '.' || r == ':':
+++		default:
+++			return false
+++		}
+++	}
+++	return true
+++}
+++
++ func formatResumeCommand(dir, cmdline string) string {
++ 	if dir == "" {
++ 		return cmdline
++@@ -75,19 +113,31 @@ func resumeCommand(s model.Session) (string, string, error) {
++ 	}
++ 	switch s.Harness {
++ 	case "claude":
+++		if err := validateResumeID(s.ID); err != nil {
+++			return "", "", err
+++		}
++ 		return claudeProjectDirFor(s), "claude --resume " + s.ID, nil
++ 	case "codex":
++ 		if s.Project == "history" {
++ 			return "", "", fmt.Errorf("session %s is a one-off codex exec entry, nothing to resume", short(s.ID))
++ 		}
+++		if err := validateResumeID(s.ID); err != nil {
+++			return "", "", err
+++		}
++ 		return "", "codex resume " + s.ID, nil
++ 	case "opencode":
+++		if err := validateResumeID(s.ID); err != nil {
+++			return "", "", err
+++		}
++ 		dir := ""
++ 		if s.Path != "" && s.Path != sources.OpencodeDB() {
++ 			dir = s.Path // opencode sessions carry their project directory
++ 		}
++ 		return dir, "opencode -s " + s.ID, nil
++ 	case "antigravity":
+++		if err := validateResumeID(s.ID); err != nil {
+++			return "", "", err
+++		}
++ 		return "", "agy --conversation " + s.ID, nil
++ 	case "aider":
++ 		dir := filepath.Dir(s.Path)
++@@ -100,6 +150,9 @@ func resumeCommand(s model.Session) (string, string, error) {
++ 		}
++ 		return "", "", fmt.Errorf("cursor IDE chats reopen from the Cursor UI, not the terminal")
++ 	case "grok":
+++		if err := validateResumeID(s.ID); err != nil {
+++			return "", "", err
+++		}
++ 		return sources.GrokCWDForSession(s.Path), "grok --resume " + s.ID, nil
++ 	default:
++ 		return "", "", fmt.Errorf("don't know how to resume %q sessions", s.Harness)

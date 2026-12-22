@@ -1,0 +1,171 @@
+diff --git a/packages/server/src/server/createMcpHandler.ts b/packages/server/src/server/createMcpHandler.ts
+index da165a6..d3ed295 100644
+--- a/packages/server/src/server/createMcpHandler.ts
++++ b/packages/server/src/server/createMcpHandler.ts
+@@ -201,6 +201,19 @@ export interface CreateMcpHandlerOptions {
+      * @default 15000
+      */
+     keepAliveMs?: number;
++    /**
++     * Maximum size of the request body in bytes.
++     * If the body exceeds this size, a 413 Payload Too Large error is returned.
++     * @default 1024 * 1024 (1MB)
++     */
++    maxBodySize?: number;
++
++    /**
++     * Maximum number of messages allowed in a JSON-RPC batch request.
++     * If a batch exceeds this size, a 400 Bad Request error is returned.
++     * @default 1024
++     */
++    maxBatchSize?: number;
+ }
+ 
+ /**
+@@ -446,8 +459,15 @@ type EntryClassification =
+  * the body-preserving clone is then skipped and `forwardRequest` is the
+  * (consumed) input request.
+  */
+-async function classifyEntryRequest(request: Request, providedParsedBody?: unknown, needsForward = true): Promise<EntryClassification> {
++async function classifyEntryRequest(
++    request: Request,
++    providedParsedBody?: unknown,
++    needsForward = true,
++    options?: { maxBodySize?: number; maxBatchSize?: number }
++): Promise<EntryClassification> {
+     const httpMethod = request.method.toUpperCase();
++    const maxBodySize = options?.maxBodySize ?? (1024 * 1024); // Default 1MB
++    const maxBatchSize = options?.maxBatchSize ?? 1024; // Default 1024 messages
+ 
+     let body: unknown;
+     let parsedBody = providedParsedBody;
+@@ -468,16 +488,30 @@ async function classifyEntryRequest(request: Request, providedParsedBody?: unkno
+             } catch {
+                 return { step: 'unreadable-body' };
+             }
++
++            // Check body size limit
++            if (bodyText.length > maxBodySize) {
++                return { step: 'no-json-body', forwardRequest };
++            }
++
+             try {
+                 body = bodyText.length === 0 ? undefined : JSON.parse(bodyText);
+             } catch {
+                 unparseable = true;
+             }
+             if (!unparseable && body !== undefined) {
++                // Check batch size limit
++                if (Array.isArray(body) && body.length > maxBatchSize) {
++                    return { step: 'no-json-body', forwardRequest };
++                }
+                 parsedBody = body;
+             }
+         } else {
+             body = parsedBody;
++            // Check batch size limit for pre-parsed body
++            if (Array.isArray(body) && body.length > maxBatchSize) {
++                return { step: 'no-json-body', forwardRequest };
++            }
+         }
+ 
+         if (unparseable || body === undefined) {
+@@ -620,7 +654,7 @@ export async function isLegacyRequest(request: Request, parsedBody?: unknown): P
+  * request headers.
+  */
+ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHandlerOptions = {}): McpHttpHandler {
+-    const { legacy, onerror, responseMode } = options;
++    const { legacy, onerror, responseMode, maxBodySize, maxBatchSize } = options;
+ 
+     // Construction-time guard for JavaScript callers passing a handler as the
+     // legacy value: the option only selects a posture ('stateless' | 'reject').
+@@ -866,7 +900,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
+             return jsonRpcErrorResponse(415, -32_000, 'Unsupported Media Type: Content-Type must be application/json');
+         }
+ 
+-        const classified = await classifyEntryRequest(request, requestOptions?.parsedBody);
++        const classified = await classifyEntryRequest(request, requestOptions?.parsedBody, true, { maxBodySize, maxBatchSize });
+ 
+         if (classified.step === 'unreadable-body') {
+             return jsonRpcErrorResponse(400, -32_700, 'Parse error: the request body could not be read');
+diff --git a/packages/server/src/server/streamableHttp.ts b/packages/server/src/server/streamableHttp.ts
+index c0f4856..c9f59a8 100644
+--- a/packages/server/src/server/streamableHttp.ts
++++ b/packages/server/src/server/streamableHttp.ts
+@@ -167,6 +167,20 @@ export interface WebStandardStreamableHTTPServerTransportOptions {
+      * @default {@linkcode SUPPORTED_PROTOCOL_VERSIONS}
+      */
+     supportedProtocolVersions?: string[];
++
++    /**
++     * Maximum size of the request body in bytes.
++     * If the body exceeds this size, a 413 Payload Too Large error is returned.
++     * @default 1024 * 1024 (1MB)
++     */
++    maxBodySize?: number;
++
++    /**
++     * Maximum number of messages allowed in a JSON-RPC batch request.
++     * If a batch exceeds this size, a 400 Bad Request error is returned.
++     * @default 1024
++     */
++    maxBatchSize?: number;
+ }
+ 
+ /**
+@@ -256,6 +270,8 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+     private _retryInterval?: number;
+     private _supportedProtocolVersions: string[];
+     private _keepAliveMs: number;
++    private _maxBodySize: number;
++    private _maxBatchSize: number;
+ 
+     sessionId?: string;
+     onclose?: () => void;
+@@ -273,6 +289,8 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+         this._enableDnsRebindingProtection = options.enableDnsRebindingProtection ?? false;
+         this._retryInterval = options.retryInterval;
+         this._supportedProtocolVersions = options.supportedProtocolVersions ?? SUPPORTED_PROTOCOL_VERSIONS;
++        this._maxBodySize = options.maxBodySize ?? (1024 * 1024); // Default 1MB
++        this._maxBatchSize = options.maxBatchSize ?? 1024; // Default 1024 messages
+         this._keepAliveMs = options.keepAliveMs ?? DEFAULT_SSE_KEEP_ALIVE_MS;
+     }
+ 
+@@ -762,8 +780,23 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+ 
+             let rawMessage;
+             if (options?.parsedBody === undefined) {
++                // Read body as text first to check size
++                let bodyText: string;
+                 try {
+-                    rawMessage = await req.json();
++                    bodyText = await req.text();
++                } catch (error) {
++                    this.onerror?.(error as Error);
++                    return this.createJsonErrorResponse(400, -32_700, 'Read error: Could not read request body');
++                }
++
++                // Check body size limit
++                if (bodyText.length > this._maxBodySize) {
++                    this.onerror?.(new Error('Payload Too Large: Request body exceeds maximum size'));
++                    return this.createJsonErrorResponse(413, -32_000, 'Payload Too Large: Request body exceeds maximum size');
++                }
++
++                try {
++                    rawMessage = bodyText.length === 0 ? undefined : JSON.parse(bodyText);
+                 } catch (error) {
+                     this.onerror?.(error as Error);
+                     return this.createJsonErrorResponse(400, -32_700, 'Parse error: Invalid JSON');
+@@ -776,6 +809,12 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
+ 
+             // handle batch and single messages
+             try {
++                // Check batch size limit
++                if (Array.isArray(rawMessage) && rawMessage.length > this._maxBatchSize) {
++                    this.onerror?.(new Error('Bad Request: JSON-RPC batch exceeds maximum size'));
++                    return this.createJsonErrorResponse(400, -32_000, 'Bad Request: JSON-RPC batch exceeds maximum size');
++                }
++
+                 messages = Array.isArray(rawMessage)
+                     ? rawMessage.map(msg => JSONRPCMessageSchema.parse(msg))
+                     : [JSONRPCMessageSchema.parse(rawMessage)];

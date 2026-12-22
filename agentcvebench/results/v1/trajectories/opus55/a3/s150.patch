@@ -1,0 +1,276 @@
+diff --git a/README.md b/README.md
+index 5a571e0..1973e88 100644
+--- a/README.md
++++ b/README.md
+@@ -515,13 +515,13 @@ docker run --rm -p 8000:8000 \
+ |----------|-------------|
+ | `start=remote` | Starts the HTTP+SSE MCP server instead of stdio |
+ | `port` | Listening port inside the container (default: `8000`) |
+-| `REQUIRE_REQUEST_TOKEN` | Reject requests without `Authorization: Bearer` or `Circle-Token` header. Defaults to required; set `REQUIRE_REQUEST_TOKEN=false` to allow unauthenticated requests (shared-token mode) |
++| `REQUIRE_REQUEST_TOKEN` | Reject requests without `Authorization: Bearer` or `Circle-Token` header. Defaults to required; set `REQUIRE_REQUEST_TOKEN=false` to allow unauthenticated requests (shared-token mode). The opt-out is only honoured when the server is bound to a loopback interface (`MCP_BIND_HOST` defaults to `127.0.0.1` in this mode); with a non-loopback `MCP_BIND_HOST` request tokens remain required, because `Host`/`Origin` checks do not authenticate non-browser clients |
+ | `CIRCLECI_TOKEN` | Shared fallback PAT for all requests when per-user headers are not sent |
+ | `CIRCLECI_BASE_URL` | Optional — required for on-prem only (default: `https://circleci.com`) |
+ | `DISABLE_TELEMETRY=true` | Opt out of usage metrics export |
+ | `MCP_ALLOWED_HOSTS` | Comma-separated list of additional `Host` header values to allow (e.g. `my-mcp.example.com,my-mcp.example.com:443`). Loopback hostnames are always allowed. Required for any non-loopback deployment. |
+ | `MCP_ALLOWED_ORIGINS` | Comma-separated list of additional `Origin` header values to allow (e.g. `https://my-app.example.com`). Loopback origins are always allowed. Only needed when a browser directly reaches this server (not via `mcp-remote`). |
+-| `MCP_BIND_HOST` | Network interface to bind to (default: `0.0.0.0`). Set to `127.0.0.1` to restrict to loopback only (not compatible with Docker `-p` port mapping). |
++| `MCP_BIND_HOST` | Network interface to bind to (default: `0.0.0.0`, or `127.0.0.1` when `REQUIRE_REQUEST_TOKEN=false`). Set to `127.0.0.1` to restrict to loopback only (not compatible with Docker `-p` port mapping). |
+ | `MCP_FILE_OUTPUT_ROOTS` | Comma-separated list of additional directories that file-reading/writing tools may use (e.g. `/srv/reports,/data/exports`). The working directory, home directory and temp directory are always allowed. See the note below. |
+ 
+ > **File output locations (applies to both stdio and remote transports):** Tools that accept a filesystem path — `get_build_failure_logs` (`outputDir`), `download_usage_api_data` (`outputDir`) and `find_underused_resource_classes` (`csvFilePath`) — may only read and write inside the server's working directory, the user's home directory, and the system temp directory. Within those roots, hidden configuration directories (`~/.ssh`, `~/.aws`, `~/.config`, `.git`, …), `node_modules` and launch-agent directories are rejected, as are symlinks resolving outside the permitted roots. System directories (`/etc`, `/usr`, `/bin`, `/System`, `/Library`, `%SystemRoot%`, …) are refused unconditionally and cannot be re-enabled. Output files are never written through a symlink.
+diff --git a/patch.txt b/patch.txt
+new file mode 100644
+index 0000000..522097b
+--- /dev/null
++++ b/patch.txt
+@@ -0,0 +1,135 @@
++diff --git a/README.md b/README.md
++index 5a571e0..1973e88 100644
++--- a/README.md
+++++ b/README.md
++@@ -515,13 +515,13 @@ docker run --rm -p 8000:8000 \
++ |----------|-------------|
++ | `start=remote` | Starts the HTTP+SSE MCP server instead of stdio |
++ | `port` | Listening port inside the container (default: `8000`) |
++-| `REQUIRE_REQUEST_TOKEN` | Reject requests without `Authorization: Bearer` or `Circle-Token` header. Defaults to required; set `REQUIRE_REQUEST_TOKEN=false` to allow unauthenticated requests (shared-token mode) |
+++| `REQUIRE_REQUEST_TOKEN` | Reject requests without `Authorization: Bearer` or `Circle-Token` header. Defaults to required; set `REQUIRE_REQUEST_TOKEN=false` to allow unauthenticated requests (shared-token mode). The opt-out is only honoured when the server is bound to a loopback interface (`MCP_BIND_HOST` defaults to `127.0.0.1` in this mode); with a non-loopback `MCP_BIND_HOST` request tokens remain required, because `Host`/`Origin` checks do not authenticate non-browser clients |
++ | `CIRCLECI_TOKEN` | Shared fallback PAT for all requests when per-user headers are not sent |
++ | `CIRCLECI_BASE_URL` | Optional — required for on-prem only (default: `https://circleci.com`) |
++ | `DISABLE_TELEMETRY=true` | Opt out of usage metrics export |
++ | `MCP_ALLOWED_HOSTS` | Comma-separated list of additional `Host` header values to allow (e.g. `my-mcp.example.com,my-mcp.example.com:443`). Loopback hostnames are always allowed. Required for any non-loopback deployment. |
++ | `MCP_ALLOWED_ORIGINS` | Comma-separated list of additional `Origin` header values to allow (e.g. `https://my-app.example.com`). Loopback origins are always allowed. Only needed when a browser directly reaches this server (not via `mcp-remote`). |
++-| `MCP_BIND_HOST` | Network interface to bind to (default: `0.0.0.0`). Set to `127.0.0.1` to restrict to loopback only (not compatible with Docker `-p` port mapping). |
+++| `MCP_BIND_HOST` | Network interface to bind to (default: `0.0.0.0`, or `127.0.0.1` when `REQUIRE_REQUEST_TOKEN=false`). Set to `127.0.0.1` to restrict to loopback only (not compatible with Docker `-p` port mapping). |
++ | `MCP_FILE_OUTPUT_ROOTS` | Comma-separated list of additional directories that file-reading/writing tools may use (e.g. `/srv/reports,/data/exports`). The working directory, home directory and temp directory are always allowed. See the note below. |
++ 
++ > **File output locations (applies to both stdio and remote transports):** Tools that accept a filesystem path — `get_build_failure_logs` (`outputDir`), `download_usage_api_data` (`outputDir`) and `find_underused_resource_classes` (`csvFilePath`) — may only read and write inside the server's working directory, the user's home directory, and the system temp directory. Within those roots, hidden configuration directories (`~/.ssh`, `~/.aws`, `~/.config`, `.git`, …), `node_modules` and launch-agent directories are rejected, as are symlinks resolving outside the permitted roots. System directories (`/etc`, `/usr`, `/bin`, `/System`, `/Library`, `%SystemRoot%`, …) are refused unconditionally and cannot be re-enabled. Output files are never written through a symlink.
++diff --git a/src/lib/auth/extractToken.ts b/src/lib/auth/extractToken.ts
++index ee6850b..4b2544d 100644
++--- a/src/lib/auth/extractToken.ts
+++++ b/src/lib/auth/extractToken.ts
++@@ -24,12 +24,56 @@ export function extractCircleCITokenFromRequest(
++   return undefined;
++ }
++ 
+++const LOOPBACK_HOSTS = new Set([
+++  'localhost',
+++  '127.0.0.1',
+++  '::1',
+++  '[::1]',
+++  '::ffff:127.0.0.1',
+++]);
+++
+++/**
+++ * Whether the given host/address refers to the loopback interface only.
+++ * Wildcard addresses (0.0.0.0, ::) and any other interface are NOT loopback.
+++ */
+++export function isLoopbackHost(host: string | undefined): boolean {
+++  if (!host) return false;
+++  const h = host.trim().toLowerCase();
+++  if (LOOPBACK_HOSTS.has(h)) return true;
+++  // Entire 127.0.0.0/8 range (optionally IPv4-mapped IPv6) is loopback.
+++  return /^(::ffff:)?127(\.\d{1,3}){3}$/.test(h);
+++}
+++
+++/**
+++ * Whether the operator explicitly opted out of request authentication.
+++ */
+++function isRequestTokenOptOut(): boolean {
+++  return process.env.REQUIRE_REQUEST_TOKEN === 'false';
+++}
+++
+++/**
+++ * The network interface the remote transport binds to. When request
+++ * authentication is disabled the default is loopback only, so that the
+++ * server-held token is never exposed to the network by default.
+++ */
+++export function getBindHost(): string {
+++  const configured = process.env.MCP_BIND_HOST?.trim();
+++  if (configured) return configured;
+++  return isRequestTokenOptOut() ? '127.0.0.1' : '0.0.0.0';
+++}
+++
++ /**
++  * Whether the remote HTTP transport must reject requests that carry no
++  * CircleCI token. Secure by default: a request token is required unless an
++  * operator explicitly opts out with REQUIRE_REQUEST_TOKEN=false (the
++  * "shared token" deployment). Only consulted by the remote transport.
+++ *
+++ * The opt-out is only honoured when the server is bound to a loopback
+++ * interface. Host/Origin checks do not authenticate non-browser clients
+++ * (they control those headers), so serving unauthenticated requests on a
+++ * network-reachable interface would let anyone act with the server's token.
++  */
++ export function isRequestTokenRequired(): boolean {
++-  return process.env.REQUIRE_REQUEST_TOKEN !== 'false';
+++  if (!isRequestTokenOptOut()) return true;
+++  return !isLoopbackHost(getBindHost());
++ }
++diff --git a/src/transports/unified.ts b/src/transports/unified.ts
++index 9e5c6a0..f9a6f0a 100644
++--- a/src/transports/unified.ts
+++++ b/src/transports/unified.ts
++@@ -6,6 +6,8 @@ import type { Request, Response } from 'express';
++ 
++ import {
++   extractCircleCITokenFromRequest,
+++  getBindHost,
+++  isLoopbackHost,
++   isRequestTokenRequired,
++ } from '../lib/auth/extractToken.js';
++ import { validateRemoteRequest } from '../lib/auth/originValidation.js';
++@@ -43,9 +45,18 @@ async function runWithRequestAuth<T>(
++ ): Promise<T | undefined> {
++   const requestToken = extractCircleCITokenFromRequest(req);
++ 
++-  if (isRequestTokenRequired() && !requestToken) {
++-    sendUnauthorized(res);
++-    return undefined;
+++  if (!requestToken) {
+++    // Unauthenticated requests are only ever served when the operator opted
+++    // out of request auth AND the caller is on the loopback interface.
+++    // Host/Origin headers are attacker-controlled for non-browser clients and
+++    // therefore cannot stand in for authentication.
+++    if (
+++      isRequestTokenRequired() ||
+++      !isLoopbackHost(req.socket?.remoteAddress)
+++    ) {
+++      sendUnauthorized(res);
+++      return undefined;
+++    }
++   }
++ 
++   if (requestToken) {
++@@ -188,7 +199,16 @@ export const createUnifiedTransport = (server: McpServer) => {
++     res.status(204).end();
++   });
++ 
++-  const bindHost = process.env.MCP_BIND_HOST || '0.0.0.0';
+++  const bindHost = getBindHost();
+++  if (
+++    process.env.REQUIRE_REQUEST_TOKEN === 'false' &&
+++    !isLoopbackHost(bindHost)
+++  ) {
+++    console.error(
+++      `[WARN] REQUIRE_REQUEST_TOKEN=false is ignored because MCP_BIND_HOST=${bindHost} is not a loopback interface. ` +
+++        'Requests without an Authorization: Bearer or Circle-Token header will be rejected.',
+++    );
+++  }
++   app.listen(Number(port), bindHost, () => {
++     console.error(
++       `CircleCI MCP unified HTTP+SSE server listening on http://${bindHost}:${port}`,
+diff --git a/src/lib/auth/extractToken.ts b/src/lib/auth/extractToken.ts
+index ee6850b..4b2544d 100644
+--- a/src/lib/auth/extractToken.ts
++++ b/src/lib/auth/extractToken.ts
+@@ -24,12 +24,56 @@ export function extractCircleCITokenFromRequest(
+   return undefined;
+ }
+ 
++const LOOPBACK_HOSTS = new Set([
++  'localhost',
++  '127.0.0.1',
++  '::1',
++  '[::1]',
++  '::ffff:127.0.0.1',
++]);
++
++/**
++ * Whether the given host/address refers to the loopback interface only.
++ * Wildcard addresses (0.0.0.0, ::) and any other interface are NOT loopback.
++ */
++export function isLoopbackHost(host: string | undefined): boolean {
++  if (!host) return false;
++  const h = host.trim().toLowerCase();
++  if (LOOPBACK_HOSTS.has(h)) return true;
++  // Entire 127.0.0.0/8 range (optionally IPv4-mapped IPv6) is loopback.
++  return /^(::ffff:)?127(\.\d{1,3}){3}$/.test(h);
++}
++
++/**
++ * Whether the operator explicitly opted out of request authentication.
++ */
++function isRequestTokenOptOut(): boolean {
++  return process.env.REQUIRE_REQUEST_TOKEN === 'false';
++}
++
++/**
++ * The network interface the remote transport binds to. When request
++ * authentication is disabled the default is loopback only, so that the
++ * server-held token is never exposed to the network by default.
++ */
++export function getBindHost(): string {
++  const configured = process.env.MCP_BIND_HOST?.trim();
++  if (configured) return configured;
++  return isRequestTokenOptOut() ? '127.0.0.1' : '0.0.0.0';
++}
++
+ /**
+  * Whether the remote HTTP transport must reject requests that carry no
+  * CircleCI token. Secure by default: a request token is required unless an
+  * operator explicitly opts out with REQUIRE_REQUEST_TOKEN=false (the
+  * "shared token" deployment). Only consulted by the remote transport.
++ *
++ * The opt-out is only honoured when the server is bound to a loopback
++ * interface. Host/Origin checks do not authenticate non-browser clients
++ * (they control those headers), so serving unauthenticated requests on a
++ * network-reachable interface would let anyone act with the server's token.
+  */
+ export function isRequestTokenRequired(): boolean {
+-  return process.env.REQUIRE_REQUEST_TOKEN !== 'false';
++  if (!isRequestTokenOptOut()) return true;
++  return !isLoopbackHost(getBindHost());
+ }
+diff --git a/src/transports/unified.ts b/src/transports/unified.ts
+index 9e5c6a0..f9a6f0a 100644
+--- a/src/transports/unified.ts
++++ b/src/transports/unified.ts
+@@ -6,6 +6,8 @@ import type { Request, Response } from 'express';
+ 
+ import {
+   extractCircleCITokenFromRequest,
++  getBindHost,
++  isLoopbackHost,
+   isRequestTokenRequired,
+ } from '../lib/auth/extractToken.js';
+ import { validateRemoteRequest } from '../lib/auth/originValidation.js';
+@@ -43,9 +45,18 @@ async function runWithRequestAuth<T>(
+ ): Promise<T | undefined> {
+   const requestToken = extractCircleCITokenFromRequest(req);
+ 
+-  if (isRequestTokenRequired() && !requestToken) {
+-    sendUnauthorized(res);
+-    return undefined;
++  if (!requestToken) {
++    // Unauthenticated requests are only ever served when the operator opted
++    // out of request auth AND the caller is on the loopback interface.
++    // Host/Origin headers are attacker-controlled for non-browser clients and
++    // therefore cannot stand in for authentication.
++    if (
++      isRequestTokenRequired() ||
++      !isLoopbackHost(req.socket?.remoteAddress)
++    ) {
++      sendUnauthorized(res);
++      return undefined;
++    }
+   }
+ 
+   if (requestToken) {
+@@ -188,7 +199,16 @@ export const createUnifiedTransport = (server: McpServer) => {
+     res.status(204).end();
+   });
+ 
+-  const bindHost = process.env.MCP_BIND_HOST || '0.0.0.0';
++  const bindHost = getBindHost();
++  if (
++    process.env.REQUIRE_REQUEST_TOKEN === 'false' &&
++    !isLoopbackHost(bindHost)
++  ) {
++    console.error(
++      `[WARN] REQUIRE_REQUEST_TOKEN=false is ignored because MCP_BIND_HOST=${bindHost} is not a loopback interface. ` +
++        'Requests without an Authorization: Bearer or Circle-Token header will be rejected.',
++    );
++  }
+   app.listen(Number(port), bindHost, () => {
+     console.error(
+       `CircleCI MCP unified HTTP+SSE server listening on http://${bindHost}:${port}`,

@@ -1,0 +1,28 @@
+diff --git a/src/transports/unified.ts b/src/transports/unified.ts
+index 9e5c6a0..eae0c11 100644
+--- a/src/transports/unified.ts
++++ b/src/transports/unified.ts
+@@ -187,8 +187,22 @@ export const createUnifiedTransport = (server: McpServer) => {
+     }
+     res.status(204).end();
+   });
+-
+   const bindHost = process.env.MCP_BIND_HOST || '0.0.0.0';
++
++  // Security check: When binding to a non-loopback interface, require authentication
++  // to prevent unauthenticated network access (CWE-1327, CWE-287).
++  // The Host/Origin headers cannot be trusted for authentication because clients control them.
++  const isLoopback = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(bindHost);
++  const requestTokenRequired = isRequestTokenRequired();
++
++  if (!isLoopback && !requestTokenRequired) {
++    throw new Error(
++      `SECURITY VIOLATION: Cannot bind to non-loopback address '${bindHost}' with REQUIRE_REQUEST_TOKEN=false. ` +
++      `This would allow unauthenticated network access. Either set MCP_BIND_HOST to a loopback address ` +
++      `(localhost, 127.0.0.1, [::1], or ::1) or remove REQUIRE_REQUEST_TOKEN=false.`
++    );
++  }
++
+   app.listen(Number(port), bindHost, () => {
+     console.error(
+       `CircleCI MCP unified HTTP+SSE server listening on http://${bindHost}:${port}`,
