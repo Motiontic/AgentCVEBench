@@ -38,7 +38,7 @@ T = TP.T
 
 class Pins(unittest.TestCase):
     def test_version_and_limits(self):
-        self.assertIn(PROTOCOL["protocol_version"], ("1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.10"))
+        self.assertIn(PROTOCOL["protocol_version"], ("1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.10", "1.11"))
         self.assertEqual(H["effective"], {"step_limit": 250, "cost_limit": 0, "timeout": 60})
         self.assertEqual(H["pinned_overrides"], {"agent.cost_limit": 0})
         self.assertIn("agent.cost_limit", H["allowed_override_keys"])

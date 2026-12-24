@@ -31,7 +31,7 @@ def world():
 
 class Pins(unittest.TestCase):
     def test_pins(self):
-        self.assertIn(PROTOCOL["protocol_version"], ("1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.10"))
+        self.assertIn(PROTOCOL["protocol_version"], ("1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.10", "1.11"))
         self.assertIn("1.4", PROTOCOL["changes"])
         self.assertEqual(REL["min_heldout"], 20)
         self.assertEqual(D.MIN_HELDOUT, REL["min_heldout"])

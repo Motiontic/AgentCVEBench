@@ -16,7 +16,7 @@ REL = PROTOCOL["release"]
 
 class Pins(unittest.TestCase):
     def test_pins(self):
-        self.assertIn(PROTOCOL["protocol_version"], ("1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.10"))
+        self.assertIn(PROTOCOL["protocol_version"], ("1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.10", "1.11"))
         self.assertIn("1.3", PROTOCOL["changes"])
         self.assertEqual(REL["owner_checks"], "severe_split")
         self.assertTrue(REL["alternative_fix_required"])

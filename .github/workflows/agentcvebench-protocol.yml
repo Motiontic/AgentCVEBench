@@ -28,6 +28,8 @@ jobs:
           fi
           if [ "$REQUIRE" = "true" ]; then echo "AGENTCVEBENCH_REQUIRE_PRIVATE_IDS=1" >> "$GITHUB_ENV"; fi
       - name: Published numbers match the records
-        run: python3 -I agentcvebench/results/v1/build_site_data.py --check
+        run: |
+          python3 -I agentcvebench/results/v1/build_site_data.py --check
+          python3 -I agentcvebench/results/v1/render_docs.py --check
       - name: Protocol gate (results, releases, export, git leaks)
         run: python3 -I agentcvebench/check_protocol.py all
